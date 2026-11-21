@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build Release APK & Play Store AAB
@@ -20,13 +23,33 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
         with:
-          gradle-version: '9.3.1'
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-caches-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/libs.versions.toml') }}
+          restore-keys: |
+            gradle-caches-${{ runner.os }}-
+
+      - name: Install Gradle 9.3.1
+        run: |
+          curl -fsSL https://services.gradle.org/distributions/gradle-9.3.1-bin.zip -o /tmp/gradle.zip
+          sudo unzip -q -d /opt/gradle /tmp/gradle.zip
+          rm -f /tmp/gradle.zip
+          echo "/opt/gradle/gradle-9.3.1/bin" >> "$GITHUB_PATH"
+
+      - name: Accept Android SDK licenses & install API 36 / 36.1
+        run: |
+          SDK_MANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          if [ -z "$SDK_MANAGER" ]; then
+            SDK_MANAGER=$(command -v sdkmanager || true)
+          fi
+          echo "Using sdkmanager: $SDK_MANAGER"
+          yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDK_MANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
+          "$SDK_MANAGER" --install "platforms;android-36.1" || true
 
       - name: Prepare keystore and environment secrets
         env:
@@ -47,7 +70,7 @@ jobs:
           fi
 
       - name: Run unit tests & build Release APK + AAB
-        run: gradle :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease
+        run: gradle :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
 
       - name: Sign Release APK & AAB with Production Keystore (if configured)
         env:
@@ -60,7 +83,6 @@ jobs:
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > release-keystore.jks
             BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
 
-            # Re-sign AAB for Google Play Store
             jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
               -keystore release-keystore.jks \
               -storepass "$RELEASE_KEYSTORE_PASSWORD" \
@@ -68,7 +90,6 @@ jobs:
               app/build/outputs/bundle/release/app-release.aab \
               "$RELEASE_KEY_ALIAS"
 
-            # Re-sign APK for free Android stores / direct install
             "$BUILD_TOOLS_DIR/zipalign" -f -p 4 \
               app/build/outputs/apk/release/app-release.apk \
               app/build/outputs/apk/release/app-release-aligned.apk
