@@ -121,8 +121,8 @@ jobs:
             -Dorg.gradle.parallel=false \
             -Dorg.gradle.configuration-cache=false \
             -Dkotlin.compiler.execution.strategy=in-process \
-            -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8" \
-            --stacktrace
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --console=plain
 
       - name: Build Release APK & Play Store AAB
         id: build_release
@@ -133,11 +133,11 @@ jobs:
             -Dorg.gradle.parallel=false \
             -Dorg.gradle.configuration-cache=false \
             -Dkotlin.compiler.execution.strategy=in-process \
-            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=640m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
             -x lintVitalAnalyzeRelease \
             -x lintVitalReportRelease \
             -x lintVitalRelease \
-            --stacktrace
+            --console=plain
 
       - name: Sign Release APK & AAB with Production Keystore (if configured)
         env:
