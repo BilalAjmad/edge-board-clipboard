@@ -42,7 +42,7 @@ jobs:
 
       - name: Accept Android SDK licenses & install API 36 / 36.1
         run: |
-          SDK_MANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          SDK_MANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -z "$SDK_MANAGER" ]; then
             SDK_MANAGER=$(command -v sdkmanager || true)
           fi
@@ -58,10 +58,24 @@ jobs:
           ADMOB_NATIVE_ID: ${{ secrets.ADMOB_NATIVE_ID }}
           ADMOB_INTERSTITIAL_ID: ${{ secrets.ADMOB_INTERSTITIAL_ID }}
         run: |
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+          if [ ! -s debug.keystore ] && [ -s debug.keystore.base64 ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+          fi
+          if [ ! -s debug.keystore ]; then
+            echo "Generating debug.keystore via keytool..."
+            rm -f debug.keystore
+            keytool -genkeypair \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
           test -s debug.keystore
+          echo "debug.keystore ready ($(wc -c < debug.keystore) bytes)"
 
           CLEAN_APP_ID=$(printf '%s' "$ADMOB_APP_ID" | tr -d "[:space:]\"'")
           CLEAN_NATIVE_ID=$(printf '%s' "$ADMOB_NATIVE_ID" | tr -d "[:space:]\"'")
