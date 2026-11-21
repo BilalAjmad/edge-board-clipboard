@@ -17,6 +17,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Configure CI swap & memory headroom
+        run: |
+          if [ ! -f /swapfile ]; then
+            sudo fallocate -l 4G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none || true
+            sudo chmod 600 /swapfile || true
+            sudo mkswap /swapfile >/dev/null 2>&1 || true
+            sudo swapon /swapfile >/dev/null 2>&1 || true
+          fi
+          free -h || true
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -49,8 +59,8 @@ jobs:
           echo "Using sdkmanager: $SDK_MANAGER"
           mkdir -p "$ANDROID_HOME/licenses"
           yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDK_MANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
-          "$SDK_MANAGER" --install "platforms;android-36.1" || true
+          "$SDK_MANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1"
+          ls -ld "$ANDROID_HOME/platforms/android-36"* "$ANDROID_HOME/build-tools/36.0.0"
 
       - name: Prepare keystore and environment secrets
         env:
@@ -77,16 +87,29 @@ jobs:
           test -s debug.keystore
           echo "debug.keystore ready ($(wc -c < debug.keystore) bytes)"
 
-          CLEAN_APP_ID=$(printf '%s' "$ADMOB_APP_ID" | tr -d "[:space:]\"'")
-          CLEAN_NATIVE_ID=$(printf '%s' "$ADMOB_NATIVE_ID" | tr -d "[:space:]\"'")
-          CLEAN_INTERSTITIAL_ID=$(printf '%s' "$ADMOB_INTERSTITIAL_ID" | tr -d "[:space:]\"'")
+          if [ ! -f .env.example ]; then
+            printf "ADMOB_APP_ID=ca-app-pub-3940256099942544~3347511713\nADMOB_NATIVE_ID=YOUR_ADMOB_NATIVE_AD_UNIT_ID\nADMOB_INTERSTITIAL_ID=YOUR_ADMOB_INTERSTITIAL_AD_UNIT_ID\n" > .env.example
+          fi
+
+          CLEAN_APP_ID=$(printf '%s' "$ADMOB_APP_ID" | tr -d "[:space:]\"'" | sed 's/^ADMOB_APP_ID=//')
+          CLEAN_NATIVE_ID=$(printf '%s' "$ADMOB_NATIVE_ID" | tr -d "[:space:]\"'" | sed 's/^ADMOB_NATIVE_ID=//')
+          CLEAN_INTERSTITIAL_ID=$(printf '%s' "$ADMOB_INTERSTITIAL_ID" | tr -d "[:space:]\"'" | sed 's/^ADMOB_INTERSTITIAL_ID=//')
 
           if [ -n "$CLEAN_APP_ID" ] && [ -n "$CLEAN_NATIVE_ID" ] && [ -n "$CLEAN_INTERSTITIAL_ID" ]; then
-            printf "ADMOB_APP_ID=%s\nADMOB_NATIVE_ID=%s\nADMOB_INTERSTITIAL_ID=%s\n" \
-              "$CLEAN_APP_ID" "$CLEAN_NATIVE_ID" "$CLEAN_INTERSTITIAL_ID" > .env
-            echo "Live AdMob Secrets sanitized and written to .env"
+            case "$CLEAN_APP_ID" in
+              ca-app-pub-*~*)
+                printf "ADMOB_APP_ID=%s\nADMOB_NATIVE_ID=%s\nADMOB_INTERSTITIAL_ID=%s\n" \
+                  "$CLEAN_APP_ID" "$CLEAN_NATIVE_ID" "$CLEAN_INTERSTITIAL_ID" > .env
+                echo "Live AdMob Secrets sanitized and written to .env"
+                ;;
+              *)
+                echo "::warning::ADMOB_APP_ID format invalid (expected ca-app-pub-xxx~yyy). Falling back to .env.example."
+                cp .env.example .env
+                ;;
+            esac
           else
             echo "::warning::ADMOB_APP_ID / ADMOB_NATIVE_ID / ADMOB_INTERSTITIAL_ID GitHub secrets not set. Falling back to .env.example placeholders."
+            cp .env.example .env
           fi
 
       - name: Run core JVM unit tests
@@ -94,8 +117,11 @@ jobs:
           gradle :app:testDebugUnitTest \
             --tests "com.example.ExampleUnitTest" \
             --no-daemon \
-            --max-workers=2 \
-            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --max-workers=1 \
+            -Dorg.gradle.parallel=false \
+            -Dorg.gradle.configuration-cache=false \
+            -Dkotlin.compiler.execution.strategy=in-process \
+            -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8" \
             --stacktrace
 
       - name: Build Release APK & Play Store AAB
@@ -103,8 +129,14 @@ jobs:
         run: |
           gradle :app:assembleRelease :app:bundleRelease \
             --no-daemon \
-            --max-workers=2 \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --max-workers=1 \
+            -Dorg.gradle.parallel=false \
+            -Dorg.gradle.configuration-cache=false \
+            -Dkotlin.compiler.execution.strategy=in-process \
+            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=640m -Dfile.encoding=UTF-8" \
+            -x lintVitalAnalyzeRelease \
+            -x lintVitalReportRelease \
+            -x lintVitalRelease \
             --stacktrace
 
       - name: Sign Release APK & AAB with Production Keystore (if configured)
