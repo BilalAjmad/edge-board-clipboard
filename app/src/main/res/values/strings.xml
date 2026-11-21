@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Edge Board</string>
+    <string name="notification_channel_name">Edge Board Overlay</string>
+    <string name="notification_title">Edge Board</string>
+    <string name="notification_text">Edge panel is active. Tap to open dashboard.</string>
+    <string name="sign_in_title">Welcome to Edge Board</string>
+    <string name="sign_in_subtitle">Smart floating edge clipboard panel with fast local storage and offline productivity tools.</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="error_overlay_permission">Overlay permission is required to show the floating edge handle.</string>
+    <string name="clip_deleted">Clip deleted</string>
+    <string name="undo_action">UNDO</string>
+    <string name="swipe_delete_label">Delete</string>
+</resources>

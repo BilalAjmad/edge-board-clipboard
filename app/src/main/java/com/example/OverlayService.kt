@@ -1,0 +1,484 @@
+package com.example
+
+import android.app.AppOpsManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.os.Process
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.core.app.NotificationCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+class OverlayService : Service() {
+
+    private lateinit var windowManager: WindowManager
+    private var handleViewContainer: FrameLayout? = null
+    private var panelOverlayView: ComposeOverlayView? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var isPanelOpen = false
+    private var isClosingPanel = false
+    private var clipboardManager: ClipboardManager? = null
+    private var lastCapturedClipText: String? = null
+    private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (isPanelOpen && panelOverlayView?.rootView?.hasWindowFocus() == true) {
+            captureClipboardInBackground()
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!checkOverlayPermission()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
+    @Suppress("DEPRECATION")
+    private fun checkOverlayPermission(): Boolean {
+        if ("robolectric" == Build.FINGERPRINT) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return try {
+                val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    appOps.unsafeCheckOpNoThrow(
+                        AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                        Process.myUid(),
+                        packageName
+                    )
+                } else {
+                    appOps.checkOpNoThrow(
+                        AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                        Process.myUid(),
+                        packageName
+                    )
+                }
+                mode == AppOpsManager.MODE_ALLOWED
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return true
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+
+        startForegroundNotification()
+
+        if (!checkOverlayPermission()) {
+            stopSelf()
+            return
+        }
+
+        _isRunning.value = true
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+
+        val prefs = (applicationContext as ClipApplication).prefsManager
+        setupHandleView(prefs)
+    }
+
+    private fun captureClipboardInBackground() {
+        val app = applicationContext as ClipApplication
+        if (!app.prefsManager.aiDataDonation.value) return
+        scope.launch {
+            val text = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val raw = readSystemClipboardText(this@OverlayService)
+                if (!raw.isNullOrBlank() && raw != lastCapturedClipText) {
+                    app.repository.insert(raw)
+                    lastCapturedClipText = raw
+                }
+                raw
+            }
+            if (!text.isNullOrBlank()) {
+                lastCapturedClipText = text
+            }
+        }
+    }
+
+    private fun startForegroundNotification() {
+        val channelId = "overlay_service"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                getString(R.string.notification_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(getString(R.string.notification_text))
+            .setSmallIcon(R.drawable.ic_notification_edge)
+            .setContentIntent(contentPendingIntent)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
+
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(1, notification)
+            }
+        } catch (e: Exception) {
+            try {
+                startForeground(1, notification)
+            } catch (e2: Exception) {
+                Log.e(TAG, "Failed to start foreground service: ${e2.message}")
+            }
+        }
+    }
+
+    private fun dpToPx(dp: Float): Int {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, resources.displayMetrics).toInt()
+    }
+
+    private fun clampHandleY(rawY: Int): Int {
+        val maxOffset = (resources.displayMetrics.heightPixels / 2 - dpToPx(48f)).coerceAtLeast(100)
+        return rawY.coerceIn(-maxOffset, maxOffset)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setupHandleView(prefs: PrefsManager) {
+        val handleDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            val radius = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12f, resources.displayMetrics)
+            cornerRadii = floatArrayOf(radius, radius, 0f, 0f, 0f, 0f, radius, radius)
+        }
+
+        val handleView = View(this).apply {
+            background = handleDrawable
+            contentDescription = "Open Edge Board clipboard panel"
+        }
+
+        val type = when {
+            "robolectric" == Build.FINGERPRINT -> WindowManager.LayoutParams.TYPE_TOAST
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else -> WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            y = clampHandleY(prefs.handleYOffset.value)
+        }
+
+        handleViewContainer = FrameLayout(this).apply {
+            contentDescription = "Open Edge Board clipboard panel"
+            addView(
+                handleView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
+        scope.launch {
+            combine(prefs.handleWidth, prefs.handleHeightPercent, prefs.handleColor) { w, h, c ->
+                Triple(w, h, c)
+            }.collect { (widthDp, heightPct, colorStr) ->
+                params.width = dpToPx(widthDp.coerceIn(2, 24).toFloat()).coerceAtLeast(dpToPx(2f))
+                params.height = (resources.displayMetrics.heightPixels * heightPct.coerceIn(0.05f, 0.55f))
+                    .toInt()
+                    .coerceAtLeast(dpToPx(48f))
+                params.y = clampHandleY(params.y)
+                try {
+                    handleDrawable.setColor(Color.parseColor(colorStr))
+                } catch (_: Exception) {
+                    handleDrawable.setColor(Color.parseColor("#3B5BDB"))
+                }
+                if (handleViewContainer?.parent != null) {
+                    try {
+                        windowManager.updateViewLayout(handleViewContainer, params)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed updating handle layout: ${e.message}")
+                    }
+                }
+            }
+        }
+
+        var initialY = 0
+        var initialTouchY = 0f
+        var isMoved = false
+        val touchSlop = dpToPx(8f)
+
+        handleViewContainer?.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialY = params.y
+                    initialTouchY = event.rawY
+                    isMoved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val diffY = (event.rawY - initialTouchY).toInt()
+                    if (abs(diffY) > touchSlop) {
+                        isMoved = true
+                    }
+                    params.y = clampHandleY(initialY + diffY)
+                    if (handleViewContainer?.parent != null) {
+                        try {
+                            windowManager.updateViewLayout(handleViewContainer, params)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!isMoved) {
+                        togglePanel()
+                    } else {
+                        prefs.setHandleYOffset(params.y)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (isMoved) {
+                        prefs.setHandleYOffset(params.y)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        try {
+            if (checkOverlayPermission()) {
+                windowManager.addView(handleViewContainer, params)
+            } else {
+                stopSelf()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to add handle view: ${e.message}")
+            stopSelf()
+        }
+    }
+
+    private fun togglePanel() {
+        if (isPanelOpen) closePanel() else openPanel()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openPanel() {
+        if (panelOverlayView != null) return
+        isPanelOpen = true
+        isClosingPanel = false
+        handleViewContainer?.visibility = View.GONE
+
+        val overlay = ComposeOverlayView(this)
+        panelOverlayView = overlay
+
+        try {
+            clipboardManager?.addPrimaryClipChangedListener(clipChangedListener)
+        } catch (_: Exception) {
+        }
+
+        overlay.rootView.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus && isPanelOpen) {
+                captureClipboardInBackground()
+            }
+        }
+
+        scope.launch {
+            delay(160)
+            if (isPanelOpen && overlay.rootView.hasWindowFocus()) {
+                captureClipboardInBackground()
+            }
+        }
+
+        overlay.setContent {
+            val app = application as ClipApplication
+            val themeMode by app.prefsManager.themeMode.collectAsStateWithLifecycle()
+            MyApplicationTheme(themeMode = themeMode) {
+                var isVisible by remember { mutableStateOf(false) }
+
+                LaunchedEffect(Unit) { isVisible = true }
+
+                fun dismissWithAnimation() {
+                    if (isClosingPanel) return
+                    isClosingPanel = true
+                    scope.launch {
+                        isVisible = false
+                        delay(280)
+                        closePanel()
+                    }
+                }
+
+                BackHandler(enabled = isVisible && !isClosingPanel) {
+                    dismissWithAnimation()
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.28f))
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() }
+                        ) {
+                            dismissWithAnimation()
+                        },
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    AnimatedVisibility(
+                        visible = isVisible,
+                        enter = slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(280)),
+                        exit = slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(260))
+                    ) {
+                        val currentUser by remember { safeAuthStateFlow(this@OverlayService) }
+                            .collectAsStateWithLifecycle(initialValue = safeCurrentUser(this@OverlayService))
+                        val viewModel: ClipboardViewModel = viewModel(
+                            key = currentUser?.uid ?: "local_guest",
+                            factory = ClipboardViewModelFactory(app.repository)
+                        )
+
+                        ClipboardPanel(
+                            viewModel = viewModel,
+                            onClose = { dismissWithAnimation() },
+                            onCloseImmediate = { closePanel() }
+                        )
+                    }
+                }
+            }
+        }
+
+        val type = when {
+            "robolectric" == Build.FINGERPRINT -> WindowManager.LayoutParams.TYPE_TOAST
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else -> WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            type,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        try {
+            if (checkOverlayPermission()) {
+                windowManager.addView(overlay.rootView, params)
+            } else {
+                closePanel()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to add panel view: ${e.message}")
+            closePanel()
+        }
+    }
+
+    private fun closePanel() {
+        isPanelOpen = false
+        isClosingPanel = false
+        try {
+            clipboardManager?.removePrimaryClipChangedListener(clipChangedListener)
+        } catch (_: Exception) {
+        }
+        handleViewContainer?.visibility = View.VISIBLE
+        panelOverlayView?.let { overlay ->
+            try {
+                if (overlay.rootView.parent != null) {
+                    windowManager.removeView(overlay.rootView)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to remove panel overlay view: ${e.message}")
+            } finally {
+                overlay.destroy()
+            }
+            panelOverlayView = null
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        _isRunning.value = false
+        scope.cancel()
+        handleViewContainer?.let { container ->
+            try {
+                if (container.parent != null) {
+                    windowManager.removeView(container)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to remove handleView: ${e.message}")
+            }
+        }
+        handleViewContainer = null
+        closePanel()
+    }
+
+    companion object {
+        private const val TAG = "OverlayService"
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    }
+}

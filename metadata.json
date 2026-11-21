@@ -1,0 +1,6 @@
+{
+  "name": "Edge Board",
+  "description": "A production-ready clipboard manager edge panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

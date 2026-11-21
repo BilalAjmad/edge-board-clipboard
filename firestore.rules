@@ -1,0 +1,111 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidClipCategory(cat) {
+      return cat in ['Link', 'Code', 'Email', 'Phone', 'Snippet', 'Text'];
+    }
+
+    function isValidClip(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.text is string &&
+             data.text.size() >= 1 &&
+             data.text.size() <= 50000 &&
+             data.category is string &&
+             isValidClipCategory(data.category) &&
+             data.pinned is bool &&
+             data.clientTimestamp is int &&
+             data.clientTimestamp > 0 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidPromptTemplate(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 40 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+             data.templateText is string &&
+             data.templateText.size() >= 1 &&
+             data.templateText.size() <= 20000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/clips/{clipId} {
+      allow get: if isOwner(userId) && isValidId(clipId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(clipId) &&
+                       incoming().keys().hasAll(['userId', 'text', 'category', 'pinned', 'clientTimestamp', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'text', 'category', 'pinned', 'clientTimestamp', 'createdAt', 'updatedAt']) &&
+                       isValidClip(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(clipId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidClip(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['text', 'category', 'pinned', 'clientTimestamp', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(clipId);
+    }
+
+    match /users/{userId}/templates/{templateId} {
+      allow get: if isOwner(userId) && isValidId(templateId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(templateId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'category', 'templateText', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'category', 'description', 'templateText', 'createdAt', 'updatedAt']) &&
+                       isValidPromptTemplate(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(templateId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidPromptTemplate(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'description', 'templateText', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(templateId);
+    }
+  }
+}
