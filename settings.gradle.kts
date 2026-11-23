@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Edge Board"
+rootProject.name = "SideLineClipAI"
 
 include(":app")

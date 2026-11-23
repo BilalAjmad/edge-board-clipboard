@@ -68,12 +68,12 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("add_clip_fab").assertIsDisplayed()
         composeTestRule.onNodeWithTag("theme_toggle_button").assertIsDisplayed()
 
-        // Cycle theme from System -> White -> Dark -> Black cleanly
+        // Default is White (LIGHT); cycle theme cleanly to Dark, then pick Black
         val prefs = (context.applicationContext as ClipApplication).prefsManager
-        assertEquals(AppThemeMode.SYSTEM, prefs.themeMode.value)
+        assertEquals(AppThemeMode.LIGHT, prefs.themeMode.value)
         composeTestRule.onNodeWithTag("theme_toggle_button").performClick()
         composeTestRule.waitForIdle()
-        assertEquals(AppThemeMode.LIGHT, prefs.themeMode.value)
+        assertEquals(AppThemeMode.DARK, prefs.themeMode.value)
 
         // Open Settings and pick AMOLED Black explicitly
         composeTestRule.onNodeWithTag("settings_button").performClick()
@@ -85,7 +85,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun readAppNameAndDatabaseIdFromResources() {
-        assertEquals("Edge Board", context.getString(R.string.app_name))
+        assertEquals("SideLine Clip AI", context.getString(R.string.app_name))
         assertTrue(context.getString(R.string.firestore_database_id).isNotBlank())
     }
 
@@ -331,12 +331,12 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun smartAdPolicy_enforcesOnlineToggleCadenceAndCooldown() {
+    fun smartAdPolicy_enforcesOnlineTierCadenceAnd30sVs40sCooldown() {
         val now = 200_000L
         // Offline never shows ads
         assertFalse(
             com.example.ads.SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = true,
+                isLightAdTier = true,
                 isOnline = false,
                 actionsSinceLastAd = 5,
                 nowMillis = now,
@@ -345,7 +345,7 @@ class ExampleRobolectricTest {
         )
         assertFalse(
             com.example.ads.SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = false,
+                isLightAdTier = false,
                 isOnline = false,
                 actionsSinceLastAd = 5,
                 nowMillis = now,
@@ -353,48 +353,48 @@ class ExampleRobolectricTest {
             )
         )
 
-        // Smart Mode ON: requires 3 actions initially, then immediately after 90s cooldown
+        // Google + Smart Sync ON (40s cooldown): 2 actions initially, then after 40s cooldown
         assertFalse(
             com.example.ads.SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = true,
+                isLightAdTier = true,
+                isOnline = true,
+                actionsSinceLastAd = 1,
+                nowMillis = now,
+                lastAdShownAtMillis = 0L
+            )
+        )
+        assertTrue(
+            com.example.ads.SmartAdPolicy.shouldShowAd(
+                isLightAdTier = true,
                 isOnline = true,
                 actionsSinceLastAd = 2,
                 nowMillis = now,
                 lastAdShownAtMillis = 0L
             )
         )
-        assertTrue(
-            com.example.ads.SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = true,
-                isOnline = true,
-                actionsSinceLastAd = 3,
-                nowMillis = now,
-                lastAdShownAtMillis = 0L
-            )
-        )
         assertFalse(
             com.example.ads.SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = true,
+                isLightAdTier = true,
                 isOnline = true,
                 actionsSinceLastAd = 3,
                 nowMillis = now,
-                lastAdShownAtMillis = now - 30_000L
+                lastAdShownAtMillis = now - 35_000L
             )
         )
         assertTrue(
             com.example.ads.SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = true,
+                isLightAdTier = true,
                 isOnline = true,
                 actionsSinceLastAd = 1,
                 nowMillis = now,
-                lastAdShownAtMillis = now - 95_000L
+                lastAdShownAtMillis = now - 40_000L
             )
         )
 
-        // Smart Mode OFF (Basic Ad-Heavy Mode): fires on every action after 20s cooldown
+        // Continue as Guest OR Google with Smart Mode OFF (30s cooldown): 1 action initially, then after 30s
         assertTrue(
             com.example.ads.SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = false,
+                isLightAdTier = false,
                 isOnline = true,
                 actionsSinceLastAd = 1,
                 nowMillis = now,
@@ -403,40 +403,49 @@ class ExampleRobolectricTest {
         )
         assertFalse(
             com.example.ads.SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = false,
+                isLightAdTier = false,
                 isOnline = true,
                 actionsSinceLastAd = 5,
                 nowMillis = now,
-                lastAdShownAtMillis = now - 10_000L
+                lastAdShownAtMillis = now - 25_000L
             )
         )
         assertTrue(
             com.example.ads.SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = false,
+                isLightAdTier = false,
                 isOnline = true,
                 actionsSinceLastAd = 1,
                 nowMillis = now,
-                lastAdShownAtMillis = now - 25_000L
+                lastAdShownAtMillis = now - 30_000L
             )
         )
     }
 
     @Test
-    fun smartAdPolicy_insertsCompactInlineAdsInSmartAndBasicModes() {
-        // Pinned top ads: 1 in Smart Mode, 2 in Basic Mode, 0 when offline
-        assertEquals(1, com.example.ads.SmartAdPolicy.pinnedTopAdCount(smartToolsEnabled = true, isOnline = true))
-        assertEquals(2, com.example.ads.SmartAdPolicy.pinnedTopAdCount(smartToolsEnabled = false, isOnline = true))
-        assertEquals(0, com.example.ads.SmartAdPolicy.pinnedTopAdCount(smartToolsEnabled = true, isOnline = false))
-        assertEquals(0, com.example.ads.SmartAdPolicy.pinnedTopAdCount(smartToolsEnabled = false, isOnline = false))
+    fun smartAdPolicy_insertsCompactInlineAdsAndVariableTopSlots() {
+        // Offline always 0 top ads
+        assertEquals(0, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = true, isOnline = false, cycleSeed = 2))
+        assertEquals(0, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = false, isOnline = false, cycleSeed = 1))
+
+        // Google + Smart Sync ON: always 1 top ad, occasionally 2 (cycleSeed % 3 == 2)
+        assertEquals(1, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = true, isOnline = true, cycleSeed = 0))
+        assertEquals(1, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = true, isOnline = true, cycleSeed = 1))
+        assertEquals(2, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = true, isOnline = true, cycleSeed = 2))
+
+        // Guest OR Smart Mode OFF: always 1 top ad, more frequently 2 (cycleSeed % 2 == 1)
+        assertEquals(1, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = false, isOnline = true, cycleSeed = 0))
+        assertEquals(2, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = false, isOnline = true, cycleSeed = 1))
+        assertEquals(1, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = false, isOnline = true, cycleSeed = 2))
 
         val clips = (1..8).map { idx ->
             com.example.data.ClipItem(id = idx, text = "Clip $idx", timestamp = idx.toLong())
         }
-        // Smart Mode ON: top slot 0 is pinned on top, lower inline ads at index 4 and every 4th clip starting at slotIndex = 1
+        // Google + Smart ON (cycleSeed = 0 -> 1 top ad): inline ads every 4 clips (indices 4, 9) starting at slotIndex = 1
         val smartRows = com.example.ads.SmartAdPolicy.buildFeedItems(
             clips = clips,
-            smartToolsEnabled = true,
-            isOnline = true
+            isLightAdTier = true,
+            isOnline = true,
+            topCycleSeed = 0
         )
         assertEquals(10, smartRows.size)
         val firstSmartAd = smartRows[4] as com.example.ads.ClipboardFeedRow.InlineAdRow
@@ -444,22 +453,23 @@ class ExampleRobolectricTest {
         assertEquals(1, firstSmartAd.slotIndex)
         assertEquals(2, secondSmartAd.slotIndex)
 
-        // Smart Mode OFF (Basic Ad-Heavy): top slots 0 & 1 pinned on top, frequent lower inline ads every 3 clips (indices 3, 7) starting at slotIndex = 2
-        val basicRows = com.example.ads.SmartAdPolicy.buildFeedItems(
+        // Guest OR Smart OFF (cycleSeed = 1 -> 2 top ads): inline ads every 3 clips (indices 3, 7) starting at slotIndex = 2
+        val guestRows = com.example.ads.SmartAdPolicy.buildFeedItems(
             clips = clips,
-            smartToolsEnabled = false,
-            isOnline = true
+            isLightAdTier = false,
+            isOnline = true,
+            topCycleSeed = 1
         )
-        assertEquals(10, basicRows.size)
-        val firstBasicAd = basicRows[3] as com.example.ads.ClipboardFeedRow.InlineAdRow
-        val secondBasicAd = basicRows[7] as com.example.ads.ClipboardFeedRow.InlineAdRow
-        assertEquals(2, firstBasicAd.slotIndex)
-        assertEquals(3, secondBasicAd.slotIndex)
+        assertEquals(10, guestRows.size)
+        val firstGuestAd = guestRows[3] as com.example.ads.ClipboardFeedRow.InlineAdRow
+        val secondGuestAd = guestRows[7] as com.example.ads.ClipboardFeedRow.InlineAdRow
+        assertEquals(2, firstGuestAd.slotIndex)
+        assertEquals(3, secondGuestAd.slotIndex)
 
-        // Offline: zero inline ads in either mode
+        // Offline: zero inline ads in either tier
         val offlineRows = com.example.ads.SmartAdPolicy.buildFeedItems(
             clips = clips,
-            smartToolsEnabled = false,
+            isLightAdTier = false,
             isOnline = false
         )
         assertEquals(8, offlineRows.size)
@@ -495,9 +505,9 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun smartToolsSwitch_autoOnByDefaultAndHidesProFeaturesWhenTurnedOff() {
+    fun guestMode_hidesAccountAndSmartModeSettings_whileAllFeaturesRemainUnlocked() {
         val app = context.applicationContext as ClipApplication
-        val sampleText = "Test clip for pro gating ${System.currentTimeMillis()}"
+        val sampleText = "Test clip for all unlocked features ${System.currentTimeMillis()}"
         try {
             runBlocking {
                 app.repository.insert(sampleText)
@@ -507,52 +517,35 @@ class ExampleRobolectricTest {
                 app.repository.allClips.first().first { it.text == sampleText }.id
             }
 
-            // Auto-ON by default on fresh install
-            assertTrue(app.prefsManager.aiDataDonation.value)
+            // Guest Mode (currentUser == null): all core features unlocked, cloud sync & Smart tier strictly OFF
+            assertFalse(com.example.ads.SmartAdPolicy.isLightAdTier(isSignedInWithGoogle = false, smartDataEnabled = app.prefsManager.aiDataDonation.value))
             composeTestRule.onNodeWithTag("dashboard_search_input").assertIsDisplayed()
             composeTestRule.onNodeWithTag("templates_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("cleanup_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("toggle_service_button").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("paste_clipboard_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("pin_clip_button_$clipId").assertIsDisplayed()
 
-            // Settings omits Backup / Restore / Auto-Backup / Delete Data controls cleanly
+            // Guest Settings shows Theme & Floating Edge Handle ONLY — strictly hides Account & Local Storage and Smart Mode
             composeTestRule.onNodeWithTag("settings_button").performClick()
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("Account & Local Storage").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Appearance Theme").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Floating Edge Handle").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Account & Local Storage").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("smart_tools_switch").assertDoesNotExist()
             composeTestRule.onNodeWithTag("cloud_backup_switch").assertDoesNotExist()
             composeTestRule.onNodeWithTag("settings_sync_now_button").assertDoesNotExist()
             composeTestRule.onNodeWithTag("settings_restore_button").assertDoesNotExist()
             composeTestRule.onNodeWithTag("delete_account_button").assertDoesNotExist()
 
-            // Turn OFF in Settings -> ALL smart features pause cleanly; Basic Ad-Heavy Mode activates
-            composeTestRule.onNodeWithTag("smart_tools_switch")
-                .performScrollTo()
-                .performClick()
-            composeTestRule.waitForIdle()
-            assertFalse(app.prefsManager.aiDataDonation.value)
-
             composeTestRule.onNodeWithTag("settings_done_button").performClick()
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("dashboard_search_input").assertDoesNotExist()
-            composeTestRule.onNodeWithTag("templates_button").assertDoesNotExist()
-            composeTestRule.onNodeWithTag("cleanup_button").assertDoesNotExist()
-            composeTestRule.onNodeWithTag("pin_clip_button_$clipId").assertDoesNotExist()
-            // Side handle toggle remains available so user can open the Basic Side Line (2 top ads + heavy feed ads)
-            composeTestRule.onNodeWithTag("toggle_service_button").assertIsDisplayed()
-            composeTestRule.onNodeWithTag("smart_mode_off_banner").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Basic Ad-Heavy Mode").assertIsDisplayed()
-            composeTestRule.onNodeWithTag("paste_clipboard_button").assertIsDisplayed()
-
-            // Re-enable cleanly via 1-tap banner -> ALL smart features return immediately
-            composeTestRule.onNodeWithTag("enable_smart_mode_banner_button").performClick()
-            composeTestRule.waitForIdle()
-
-            assertTrue(app.prefsManager.aiDataDonation.value)
             composeTestRule.onNodeWithTag("smart_mode_off_banner").assertDoesNotExist()
             composeTestRule.onNodeWithTag("dashboard_search_input").assertIsDisplayed()
             composeTestRule.onNodeWithTag("templates_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("cleanup_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("toggle_service_button").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("paste_clipboard_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("pin_clip_button_$clipId").assertIsDisplayed()
         } finally {
             app.prefsManager.setAiDataDonation(true)
@@ -563,32 +556,89 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun smartAdManager_armsPendingInterstitialOnThirdSmartActionAndFirstBasicAction() {
+    fun smartAdManager_armsPendingInterstitialForGoogleAndGuestTiers() {
         val manager = com.example.ads.SmartAdManager(context)
         val prefs = context.getSharedPreferences("smart_ad_prefs", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         manager.clearPendingInterstitial()
 
-        // Smart Mode ON: actions 1 & 2 do not arm pending interstitial; action 3 arms it
-        manager.recordSmartAction(activity = composeTestRule.activity, smartToolsEnabled = true)
+        // Google + Smart ON (isLightAdTier = true): action 1 does not arm; action 2 arms it
+        manager.recordSmartAction(activity = composeTestRule.activity, isLightAdTier = true)
         assertFalse(prefs.getBoolean("pending_auto_interstitial", false))
-        manager.recordSmartAction(activity = composeTestRule.activity, smartToolsEnabled = true)
-        assertFalse(prefs.getBoolean("pending_auto_interstitial", false))
-        manager.recordSmartAction(activity = composeTestRule.activity, smartToolsEnabled = true)
+        manager.recordSmartAction(activity = composeTestRule.activity, isLightAdTier = true)
         assertTrue(prefs.getBoolean("pending_auto_interstitial", false))
 
         // Overlay actions respect the exact same state machine
         prefs.edit().clear().commit()
-        manager.recordOverlayAction(context = context, smartToolsEnabled = true)
+        manager.recordOverlayAction(context = context, isLightAdTier = true)
         assertFalse(prefs.getBoolean("pending_auto_interstitial", false))
-        manager.recordOverlayAction(context = context, smartToolsEnabled = true)
-        assertFalse(prefs.getBoolean("pending_auto_interstitial", false))
-        manager.recordOverlayAction(context = context, smartToolsEnabled = true)
+        manager.recordOverlayAction(context = context, isLightAdTier = true)
         assertTrue(prefs.getBoolean("pending_auto_interstitial", false))
 
-        // Basic Ad-Heavy Mode (smartToolsEnabled = false): arms on the very 1st action
+        // Guest OR Smart Mode OFF (isLightAdTier = false): arms on the very 1st action
         prefs.edit().clear().commit()
-        manager.recordSmartAction(activity = composeTestRule.activity, smartToolsEnabled = false)
+        manager.recordSmartAction(activity = composeTestRule.activity, isLightAdTier = false)
         assertTrue(prefs.getBoolean("pending_auto_interstitial", false))
+    }
+
+    @Test
+    fun guestModePreference_persistsAcrossReads() {
+        val prefs = (context.applicationContext as ClipApplication).prefsManager
+        try {
+            assertFalse(prefs.guestModeAccepted.value)
+            prefs.setGuestModeAccepted(true)
+            assertTrue(prefs.guestModeAccepted.value)
+
+            val freshPrefs = PrefsManager(context)
+            assertTrue(freshPrefs.guestModeAccepted.value)
+        } finally {
+            prefs.setGuestModeAccepted(false)
+        }
+    }
+
+    @Test
+    fun accountSwitchReset_andGuestZeroCollectionSyncIsolation_workCorrectly() = runBlocking {
+        val prefs = (context.applicationContext as ClipApplication).prefsManager
+        val originalUid = prefs.getLastSyncedUid()
+        try {
+            repository.insert("Synced clip 1")
+            val clip = repository.allClips.first().first { it.text == "Synced clip 1" }
+            db.clipDao().markAsSynced(listOf(clip.id))
+            assertEquals(0, db.clipDao().getUnsyncedClips().size)
+            assertEquals(1, db.clipDao().getActiveClipCountSync())
+
+            repository.saveCustomTemplate("Tpl 1", "Notes", "Desc", "Hello {name}")
+            val tpl = repository.allTemplates?.first()?.first()!!
+            db.promptTemplateDao().markTemplatesSynced(listOf(tpl.id))
+            assertEquals(0, db.promptTemplateDao().getUnsyncedTemplates().size)
+            assertEquals(1, db.promptTemplateDao().getActiveTemplateCountSync())
+
+            // Switching accounts resets sync markers so new Google user gets full upload
+            db.clipDao().markAllUnsyncedForAccountSwitch()
+            db.promptTemplateDao().markAllTemplatesUnsyncedForAccountSwitch()
+            assertEquals(1, db.clipDao().getUnsyncedClips().size)
+            assertEquals(1, db.promptTemplateDao().getUnsyncedTemplates().size)
+
+            prefs.setLastSyncedUid("uid_alpha")
+            assertEquals("uid_alpha", prefs.getLastSyncedUid())
+            prefs.setLastSyncedUid(null)
+            assertEquals(null, prefs.getLastSyncedUid())
+
+            // Guest sync manager enforces zero collection & remains Idle
+            val guestSync = com.example.data.FirebaseSyncManager(
+                context = context,
+                clipDao = db.clipDao(),
+                templateDao = db.promptTemplateDao(),
+                isCloudBackupEnabled = { false },
+                prefsManager = prefs
+            )
+            val guestSyncResult = guestSync.syncPendingData()
+            assertTrue(guestSyncResult.isSuccess)
+            assertEquals(0, guestSyncResult.getOrNull())
+            assertEquals(com.example.data.SyncStatus.Idle, guestSync.syncStatus.value)
+            guestSync.unregister()
+        } finally {
+            prefs.setLastSyncedUid(originalUid)
+        }
     }
 }

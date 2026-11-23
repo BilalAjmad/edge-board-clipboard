@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -104,10 +105,12 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -122,6 +125,7 @@ import com.example.ads.PinnedTopNativeAds
 import com.example.ads.SmartAdPolicy
 import com.example.data.ClipItem
 import com.example.data.FirebaseSyncManager
+import com.example.data.SyncStatus
 import com.example.ui.AddSnippetDialog
 import com.example.ui.ConfirmClearDialog
 import com.example.ui.EditClipDialog
@@ -152,7 +156,12 @@ fun ClipboardPanel(
 
     val clips by viewModel.allClips.collectAsStateWithLifecycle()
     val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
-    val showExtraFeatures by prefs.aiDataDonation.collectAsStateWithLifecycle()
+    val smartDataEnabled by prefs.aiDataDonation.collectAsStateWithLifecycle()
+    val isLightAdTier = SmartAdPolicy.isLightAdTier(
+        isSignedInWithGoogle = currentUser != null,
+        smartDataEnabled = smartDataEnabled
+    )
+    val topAdCycleSeed = remember { app.adManager.nextTopAdCycle() }
     val isOnline by app.adManager.isOnlineFlow.collectAsStateWithLifecycle()
     val panelScope = rememberCoroutineScope()
 
@@ -183,12 +192,14 @@ fun ClipboardPanel(
         }
     }
 
-    LaunchedEffect(showExtraFeatures) {
-        app.adManager.initializeInBackground(showExtraFeatures)
-        if (!showExtraFeatures) {
-            selectedCategory = "All"
-            searchQuery = ""
+    LaunchedEffect(currentUser) {
+        if (currentUser != null && !prefs.aiDataDonation.value) {
+            prefs.setAiDataDonation(true)
         }
+    }
+
+    LaunchedEffect(isLightAdTier) {
+        app.adManager.initializeInBackground(isLightAdTier)
     }
 
     Box(
@@ -222,19 +233,16 @@ fun ClipboardPanel(
                         onCloseImmediate()
                         context.stopService(Intent(context, OverlayService::class.java))
                     },
-                    onLaunchSignInFromOverlay = {
-                        showSettings = false
-                        onCloseImmediate()
-                    },
                     onDismiss = {
                         showSettings = false
-                        if (!prefs.aiDataDonation.value) {
-                            app.adManager.recordOverlayAction(
-                                context = context,
-                                smartToolsEnabled = false,
-                                onCloseOverlay = onCloseImmediate
-                            )
-                        }
+                        app.adManager.recordOverlayAction(
+                            context = context,
+                            isLightAdTier = SmartAdPolicy.isLightAdTier(
+                                isSignedInWithGoogle = safeCurrentUser(context) != null,
+                                smartDataEnabled = prefs.aiDataDonation.value
+                            ),
+                            onCloseOverlay = onCloseImmediate
+                        )
                     }
                 )
             } else {
@@ -253,19 +261,34 @@ fun ClipboardPanel(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Edge Board",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.sideline_white_logo_1795416668254),
+                                        contentDescription = stringResource(R.string.app_name),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(9.dp))
                                     )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "${clips.size} clips saved",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.app_name),
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "${clips.size} clips saved",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -277,7 +300,7 @@ fun ClipboardPanel(
                                                     ClipboardCaptureStatus.CAPTURED -> {
                                                         app.adManager.recordOverlayAction(
                                                             context = context,
-                                                            smartToolsEnabled = showExtraFeatures,
+                                                            isLightAdTier = isLightAdTier,
                                                             onCloseOverlay = onCloseImmediate
                                                         )
                                                         "Captured from clipboard"
@@ -297,19 +320,17 @@ fun ClipboardPanel(
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
-                                    if (showExtraFeatures) {
-                                        IconButton(
-                                            onClick = { showPromptLibrary = true },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("overlay_templates_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Bookmark,
-                                                contentDescription = "Quick Templates",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
+                                    IconButton(
+                                        onClick = { showPromptLibrary = true },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("overlay_templates_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Bookmark,
+                                            contentDescription = "Quick Templates",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
                                     }
                                     IconButton(
                                         onClick = onClose,
@@ -326,61 +347,57 @@ fun ClipboardPanel(
                                 }
                             }
 
-                            if (showExtraFeatures) {
-                                Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("search_clips_input"),
-                                    placeholder = { Text("Search clipboard history...", fontSize = 13.sp) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Default.Search,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        if (searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = { searchQuery = "" }) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Close,
-                                                    contentDescription = "Clear search",
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                    },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                                        unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("search_clips_input"),
+                                placeholder = { Text("Search clipboard history...", fontSize = 13.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
                                     )
+                                },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Clear search",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surface
                                 )
-                            }
+                            )
                         }
                     }
 
-                    if (showExtraFeatures) {
-                        val categories = listOf("All", "Link", "Code", "Email", "Phone", "Snippet", "Text")
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            categories.forEach { cat ->
-                                FilterChip(
-                                    selected = selectedCategory == cat,
-                                    onClick = { selectedCategory = cat },
-                                    label = { Text(cat, fontSize = 12.sp) }
-                                )
-                            }
+                    val categories = listOf("All", "Link", "Code", "Email", "Phone", "Snippet", "Text")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        categories.forEach { cat ->
+                            FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat },
+                                label = { Text(cat, fontSize = 12.sp) }
+                            )
                         }
                     }
 
@@ -396,9 +413,10 @@ fun ClipboardPanel(
 
                     PinnedTopNativeAds(
                         adManager = app.adManager,
-                        smartToolsEnabled = showExtraFeatures,
+                        isLightAdTier = isLightAdTier,
                         isOnline = isOnline,
                         surfaceKey = "overlay",
+                        cycleSeed = topAdCycleSeed,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         onAdOpened = onCloseImmediate
                     )
@@ -434,11 +452,12 @@ fun ClipboardPanel(
                             }
                         }
                     } else {
-                        val feedRows = remember(displayClips, showExtraFeatures, isOnline) {
+                        val feedRows = remember(displayClips, isLightAdTier, isOnline, topAdCycleSeed) {
                             SmartAdPolicy.buildFeedItems(
                                 clips = displayClips,
-                                smartToolsEnabled = showExtraFeatures,
-                                isOnline = isOnline
+                                isLightAdTier = isLightAdTier,
+                                isOnline = isOnline,
+                                topCycleSeed = topAdCycleSeed
                             )
                         }
                         LazyColumn(
@@ -464,24 +483,22 @@ fun ClipboardPanel(
                                             adManager = app.adManager,
                                             slotIndex = row.slotIndex,
                                             surfaceKey = "overlay",
-                                            smartToolsEnabled = showExtraFeatures,
+                                            isLightAdTier = isLightAdTier,
                                             modifier = Modifier.animateItem(),
                                             onAdOpened = onCloseImmediate
                                         )
                                     }
                                     is ClipboardFeedRow.ClipRow -> {
                                         val clip = row.clip
-                                        val handleDelete = {
+                                        val handleDelete: () -> Unit = {
                                             feedbackMessage = null
                                             recentlyDeletedClip = clip
                                             viewModel.deleteClip(clip.id)
-                                            if (!showExtraFeatures) {
-                                                app.adManager.recordOverlayAction(
-                                                    context = context,
-                                                    smartToolsEnabled = false,
-                                                    onCloseOverlay = onCloseImmediate
-                                                )
-                                            }
+                                            app.adManager.recordOverlayAction(
+                                                context = context,
+                                                isLightAdTier = isLightAdTier,
+                                                onCloseOverlay = onCloseImmediate
+                                            )
                                         }
                                         SwipeToDeleteClipContainer(
                                             modifier = Modifier.animateItem(),
@@ -496,7 +513,7 @@ fun ClipboardPanel(
                                                     clipboard.setPrimaryClip(ClipData.newPlainText("Copied Text", clip.text))
                                                     val launchedInterstitial = app.adManager.recordOverlayAction(
                                                         context = context,
-                                                        smartToolsEnabled = showExtraFeatures,
+                                                        isLightAdTier = isLightAdTier,
                                                         onCloseOverlay = onCloseImmediate
                                                     )
                                                     if (!launchedInterstitial) {
@@ -506,7 +523,6 @@ fun ClipboardPanel(
                                                 onTogglePin = { viewModel.togglePin(clip) },
                                                 onEdit = { clipToEdit = clip },
                                                 onShowQR = { qrTextToShow = clip.text },
-                                                showExtraFeatures = showExtraFeatures,
                                                 onSmartAction = { action ->
                                                     val outcome = handleSmartAction(context, action, clip.text)
                                                     if (outcome.stats != null) {
@@ -514,7 +530,7 @@ fun ClipboardPanel(
                                                     } else {
                                                         app.adManager.recordOverlayAction(
                                                             context = context,
-                                                            smartToolsEnabled = showExtraFeatures,
+                                                            isLightAdTier = isLightAdTier,
                                                             onCloseOverlay = onCloseImmediate
                                                         )
                                                     }
@@ -550,17 +566,15 @@ fun ClipboardPanel(
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Add")
                                 }
-                                if (showExtraFeatures) {
-                                    TextButton(
-                                        onClick = { showPromptLibrary = true },
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .testTag("templates_button")
-                                    ) {
-                                        Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Templates")
-                                    }
+                                TextButton(
+                                    onClick = { showPromptLibrary = true },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("templates_button")
+                                ) {
+                                    Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Templates")
                                 }
                             }
 
@@ -645,28 +659,30 @@ fun ClipboardPanel(
             )
         }
 
-        if (qrTextToShow != null) {
+        val activeQrText = qrTextToShow
+        if (activeQrText != null) {
             QRCodeDialog(
-                text = qrTextToShow!!,
+                text = activeQrText,
                 onDismiss = {
                     qrTextToShow = null
                     app.adManager.recordOverlayAction(
                         context = context,
-                        smartToolsEnabled = showExtraFeatures,
+                        isLightAdTier = isLightAdTier,
                         onCloseOverlay = onCloseImmediate
                     )
                 }
             )
         }
 
-        if (statsToShow != null) {
+        val activeStats = statsToShow
+        if (activeStats != null) {
             TextStatsDialog(
-                stats = statsToShow!!,
+                stats = activeStats,
                 onDismiss = {
                     statsToShow = null
                     app.adManager.recordOverlayAction(
                         context = context,
-                        smartToolsEnabled = showExtraFeatures,
+                        isLightAdTier = isLightAdTier,
                         onCloseOverlay = onCloseImmediate
                     )
                 }
@@ -678,7 +694,11 @@ fun ClipboardPanel(
                 customTemplates = customTemplates,
                 onSaveCustomTemplate = { title, category, description, templateText ->
                     viewModel.saveCustomTemplate(title, category, description, templateText)
-                    feedbackMessage = "Template saved & queued for cloud sync"
+                    feedbackMessage = if (isLightAdTier) {
+                        "Template saved & queued for cloud sync"
+                    } else {
+                        "Template saved locally"
+                    }
                 },
                 onDeleteCustomTemplate = { id ->
                     viewModel.deleteCustomTemplate(id)
@@ -693,7 +713,7 @@ fun ClipboardPanel(
                     feedbackMessage = "Template copied to clipboard"
                     app.adManager.recordOverlayAction(
                         context = context,
-                        smartToolsEnabled = showExtraFeatures,
+                        isLightAdTier = isLightAdTier,
                         onCloseOverlay = onCloseImmediate
                     )
                 }
@@ -708,15 +728,15 @@ fun ClipboardPanel(
                     feedbackMessage = "Clip saved"
                     app.adManager.recordOverlayAction(
                         context = context,
-                        smartToolsEnabled = showExtraFeatures,
+                        isLightAdTier = isLightAdTier,
                         onCloseOverlay = onCloseImmediate
                     )
                 }
             )
         }
 
-        if (clipToEdit != null) {
-            val targetClip = clipToEdit!!
+        val targetClip = clipToEdit
+        if (targetClip != null) {
             EditClipDialog(
                 initialText = targetClip.text,
                 initialCategory = targetClip.category,
@@ -727,7 +747,7 @@ fun ClipboardPanel(
                     }
                     app.adManager.recordOverlayAction(
                         context = context,
-                        smartToolsEnabled = showExtraFeatures,
+                        isLightAdTier = isLightAdTier,
                         onCloseOverlay = onCloseImmediate
                     )
                 }
@@ -741,17 +761,20 @@ fun ClipboardPanel(
                 onClearUnpinned = {
                     viewModel.deleteAllUnpinned()
                     feedbackMessage = "Cleared unpinned clips"
+                    app.adManager.recordOverlayAction(
+                        context = context,
+                        isLightAdTier = isLightAdTier,
+                        onCloseOverlay = onCloseImmediate
+                    )
                 },
                 onClearAll = {
                     viewModel.deleteAllClips()
                     feedbackMessage = "Cleared all clips"
-                    if (!showExtraFeatures) {
-                        app.adManager.recordOverlayAction(
-                            context = context,
-                            smartToolsEnabled = false,
-                            onCloseOverlay = onCloseImmediate
-                        )
-                    }
+                    app.adManager.recordOverlayAction(
+                        context = context,
+                        isLightAdTier = isLightAdTier,
+                        onCloseOverlay = onCloseImmediate
+                    )
                 }
             )
         }
@@ -936,7 +959,6 @@ fun ClipItemCard(
     onTogglePin: () -> Unit,
     onEdit: () -> Unit,
     onShowQR: () -> Unit,
-    showExtraFeatures: Boolean = true,
     onSmartAction: (String) -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -969,7 +991,7 @@ fun ClipItemCard(
                 color = borderColor,
                 shape = RoundedCornerShape(18.dp)
             )
-            .clickable(enabled = showExtraFeatures) { expanded = !expanded }
+            .clickable { expanded = !expanded }
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("clip_item_card_${item.id}")
     ) {
@@ -982,16 +1004,14 @@ fun ClipItemCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                if (showExtraFeatures) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CategoryBadge(category = item.category)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "${wordCount}w • ${item.text.length}c",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CategoryBadge(category = item.category)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${wordCount}w • ${item.text.length}c",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 Text(
                     text = formatter.format(Date(item.timestamp)),
@@ -1001,47 +1021,43 @@ fun ClipItemCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (showExtraFeatures) {
+                IconButton(
+                    onClick = onTogglePin,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("pin_clip_button_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = if (item.isPinned) Icons.Default.Star else Icons.Outlined.StarOutline,
+                        contentDescription = if (item.isPinned) "Unpin clip" else "Pin clip",
+                        tint = if (item.isPinned) PinGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (expanded) {
                     IconButton(
-                        onClick = onTogglePin,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("pin_clip_button_${item.id}")
+                        onClick = onShowQR,
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
-                            imageVector = if (item.isPinned) Icons.Default.Star else Icons.Outlined.StarOutline,
-                            contentDescription = if (item.isPinned) "Unpin clip" else "Pin clip",
-                            tint = if (item.isPinned) PinGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = Icons.Default.QrCode,
+                            contentDescription = "Show QR Code",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                }
-                if (expanded) {
-                    if (showExtraFeatures) {
-                        IconButton(
-                            onClick = onShowQR,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.QrCode,
-                                contentDescription = "Show QR Code",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onEdit,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("edit_clip_button_${item.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit clip",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("edit_clip_button_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Edit clip",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 } else {
                     IconButton(
@@ -1079,7 +1095,7 @@ fun ClipItemCard(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        if (showExtraFeatures && expanded) {
+        if (expanded) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 shape = RoundedCornerShape(12.dp),
@@ -1093,7 +1109,7 @@ fun ClipItemCard(
                 )
             }
 
-            if (showExtraFeatures && hasCodeBlock) {
+            if (hasCodeBlock) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = {
@@ -1112,161 +1128,159 @@ fun ClipItemCard(
                 }
             }
 
-            if (showExtraFeatures) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Smart Tools",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Box {
-                        TextButton(onClick = { showMoreToolsMenu = true }) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("All Tools", fontSize = 12.sp)
-                        }
-                        DropdownMenu(
-                            expanded = showMoreToolsMenu,
-                            onDismissRequest = { showMoreToolsMenu = false }
-                        ) {
-                            val extraTools = listOf(
-                                "Clean Whitespace",
-                                "Uppercase",
-                                "Lowercase",
-                                "Title Case",
-                                "camelCase",
-                                "snake_case",
-                                "kebab-case",
-                                "Slugify",
-                                "Format JSON",
-                                "Minify JSON",
-                                "Extract Links",
-                                "Extract Emails",
-                                "Extract Phones",
-                                "Sort Lines",
-                                "Remove Duplicate Lines",
-                                "Markdown Code",
-                                "Professional Tone",
-                                "Summarize Highlights",
-                                "Bullet Points",
-                                "Emoji Booster",
-                                "Wrap as AI Prompt",
-                                "Translate",
-                                "Map"
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Smart Tools",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box {
+                    TextButton(onClick = { showMoreToolsMenu = true }) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("All Tools", fontSize = 12.sp)
+                    }
+                    DropdownMenu(
+                        expanded = showMoreToolsMenu,
+                        onDismissRequest = { showMoreToolsMenu = false }
+                    ) {
+                        val extraTools = listOf(
+                            "Clean Whitespace",
+                            "Uppercase",
+                            "Lowercase",
+                            "Title Case",
+                            "camelCase",
+                            "snake_case",
+                            "kebab-case",
+                            "Slugify",
+                            "Format JSON",
+                            "Minify JSON",
+                            "Extract Links",
+                            "Extract Emails",
+                            "Extract Phones",
+                            "Sort Lines",
+                            "Remove Duplicate Lines",
+                            "Markdown Code",
+                            "Professional Tone",
+                            "Summarize Highlights",
+                            "Bullet Points",
+                            "Emoji Booster",
+                            "Wrap as AI Prompt",
+                            "Translate",
+                            "Map"
+                        )
+                        extraTools.forEach { toolName ->
+                            DropdownMenuItem(
+                                text = { Text(toolName) },
+                                onClick = {
+                                    showMoreToolsMenu = false
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onSmartAction(toolName)
+                                }
                             )
-                            extraTools.forEach { toolName ->
-                                DropdownMenuItem(
-                                    text = { Text(toolName) },
-                                    onClick = {
-                                        showMoreToolsMenu = false
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onSmartAction(toolName)
-                                    }
-                                )
-                            }
                         }
                     }
                 }
+            }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AssistChip(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSmartAction("Search Web")
+                    },
+                    label = { Text("Web Search") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                )
+                AssistChip(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSmartAction("Word & Char Stats")
+                    },
+                    label = { Text("Stats") },
+                    leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                )
+                AssistChip(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onShowQR()
+                    },
+                    label = { Text("QR Code") },
+                    leadingIcon = { Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                )
+                AssistChip(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSmartAction("Share")
+                    },
+                    label = { Text("Share") },
+                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                )
+                AssistChip(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSmartAction("Translate")
+                    },
+                    label = { Text("Translate") },
+                    leadingIcon = { Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                )
+                if (item.category == "Link") {
                     AssistChip(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSmartAction("Search Web")
+                            onSmartAction("Open Link")
                         },
-                        label = { Text("Web Search") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                        label = { Text("Open Link") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp)) }
                     )
                     AssistChip(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSmartAction("Word & Char Stats")
+                            onSmartAction("Clean Tracking URL")
                         },
-                        label = { Text("Stats") },
-                        leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                        label = { Text("Clean URL") },
+                        leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(14.dp)) }
                     )
+                }
+                if (item.category == "Email") {
                     AssistChip(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onShowQR()
+                            onSmartAction("Email")
                         },
-                        label = { Text("QR Code") },
-                        leadingIcon = { Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                        label = { Text("Send Email") },
+                        leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(14.dp)) }
                     )
+                }
+                if (item.category == "Phone") {
                     AssistChip(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSmartAction("Share")
+                            onSmartAction("Call")
                         },
-                        label = { Text("Share") },
-                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                        label = { Text("Call") },
+                        leadingIcon = { Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(14.dp)) }
                     )
+                }
+                if (item.category == "Code" || item.text.contains("{") || item.text.contains("[")) {
                     AssistChip(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSmartAction("Translate")
+                            onSmartAction("Format JSON")
                         },
-                        label = { Text("Translate") },
-                        leadingIcon = { Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                        label = { Text("Format JSON") },
+                        leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(14.dp)) }
                     )
-                    if (item.category == "Link") {
-                        AssistChip(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSmartAction("Open Link")
-                            },
-                            label = { Text("Open Link") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        )
-                        AssistChip(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSmartAction("Clean Tracking URL")
-                            },
-                            label = { Text("Clean URL") },
-                            leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        )
-                    }
-                    if (item.category == "Email") {
-                        AssistChip(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSmartAction("Email")
-                            },
-                            label = { Text("Send Email") },
-                            leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        )
-                    }
-                    if (item.category == "Phone") {
-                        AssistChip(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSmartAction("Call")
-                            },
-                            label = { Text("Call") },
-                            leadingIcon = { Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        )
-                    }
-                    if (item.category == "Code" || item.text.contains("{") || item.text.contains("[")) {
-                        AssistChip(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSmartAction("Format JSON")
-                            },
-                            label = { Text("Format JSON") },
-                            leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        )
-                    }
                 }
             }
 
@@ -1317,7 +1331,7 @@ fun ClipItemCard(
                 text = item.text,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = if (showExtraFeatures) 2 else 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1354,7 +1368,6 @@ fun SettingsPanel(
     syncManager: FirebaseSyncManager,
     onFeedback: (String) -> Unit = {},
     onSignedOut: () -> Unit = {},
-    onLaunchSignInFromOverlay: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1364,24 +1377,22 @@ fun SettingsPanel(
     val width by prefs.handleWidth.collectAsStateWithLifecycle()
     val heightPct by prefs.handleHeightPercent.collectAsStateWithLifecycle()
     val colorStr by prefs.handleColor.collectAsStateWithLifecycle()
-    val aiDonation by prefs.aiDataDonation.collectAsStateWithLifecycle()
     val themeMode by prefs.themeMode.collectAsStateWithLifecycle()
+    val syncStatus by syncManager.syncStatus.collectAsStateWithLifecycle()
     val currentUser by remember { safeAuthStateFlow(context) }
         .collectAsStateWithLifecycle(initialValue = safeCurrentUser(context))
     val app = context.applicationContext as ClipApplication
 
-    var isSigningIn by remember { mutableStateOf(false) }
     var isSigningOut by remember { mutableStateOf(false) }
-    var authError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(currentUser) {
-        if (currentUser != null) {
-            authError = null
+        if (currentUser != null && !prefs.aiDataDonation.value) {
+            prefs.setAiDataDonation(true)
         }
     }
 
     val colors = listOf(
-        "#3B5BDB", "#0CA678", "#D97706", "#4CAF50", "#8BC34A", "#2196F3",
+        "#10B981", "#3B5BDB", "#0CA678", "#D97706", "#2196F3",
         "#00BCD4", "#9C27B0", "#E91E63", "#F44336", "#FF5722", "#607D8B", "#1E293B"
     )
 
@@ -1495,26 +1506,26 @@ fun SettingsPanel(
                 }
             }
 
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            if (currentUser != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Account & Local Storage",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (currentUser != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Account & Local Storage",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 shape = RoundedCornerShape(8.dp)
@@ -1528,123 +1539,69 @@ fun SettingsPanel(
                                 )
                             }
                         }
-                    }
-                    Text(
-                        text = currentUser?.email ?: currentUser?.displayName ?: "Not Signed In",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (currentUser != null) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.testTag("settings_account_status")
-                    )
-                    if (!currentUser?.displayName.isNullOrBlank() &&
-                        !currentUser?.email.isNullOrBlank() &&
-                        currentUser?.displayName != currentUser?.email
-                    ) {
                         Text(
-                            text = currentUser?.displayName.orEmpty(),
+                            text = currentUser?.email ?: currentUser?.displayName.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("settings_account_status")
+                        )
+                        if (!currentUser?.displayName.isNullOrBlank() &&
+                            !currentUser?.email.isNullOrBlank() &&
+                            currentUser?.displayName != currentUser?.email
+                        ) {
+                            Text(
+                                text = currentUser?.displayName.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        val syncSummary = when (val status = syncStatus) {
+                            is SyncStatus.Syncing -> "Syncing ${status.pendingCount} pending item(s)..."
+                            is SyncStatus.Synced -> "Cloud sync & data collection active • Some ads. All features unlocked."
+                            is SyncStatus.Offline -> "Offline (${status.pendingCount} queued) • Will sync automatically when online."
+                            is SyncStatus.Error -> "Sync issue: ${status.message}"
+                            is SyncStatus.AuthRequired -> "Authentication required to sync (${status.pendingCount} queued)."
+                            SyncStatus.Idle -> "Signed in with Google • Cloud sync & data collection active • Some ads."
+                        }
+                        Text(
+                            text = syncSummary,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                    Text(
-                        text = if (aiDonation) {
-                            "Clips saved in fast local storage. Smart Mode data sync active."
-                        } else {
-                            "Saving to local device storage only (Basic Mode)."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
 
-                    if (authError != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_auth_error")
-                        ) {
-                            Text(
-                                text = authError!!,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    if (currentUser == null) {
                         Button(
                             onClick = {
-                                authError = null
-                                if (context.findActivity() != null) {
-                                    isSigningIn = true
-                                    var authNotice: String? = null
-                                    onGoogleSignInClicked(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        onAccountAuthenticated = { email, isNewUser ->
-                                            authNotice = when {
-                                                isNewUser && !email.isNullOrBlank() -> "Account created & signed in as $email"
-                                                isNewUser -> "Account created & signed in with Google"
-                                                !email.isNullOrBlank() -> "Signed in as $email"
-                                                else -> "Signed in with Google"
-                                            }
-                                        },
-                                        onAuthSuccess = {
-                                            isSigningIn = false
-                                            authError = null
-                                            if (aiDonation) {
-                                                syncManager.triggerSync()
-                                            }
-                                            onFeedback(authNotice ?: "Signed in with Google")
-                                        },
-                                        onAuthError = { msg ->
-                                            isSigningIn = false
-                                            authError = msg
-                                            onFeedback(msg)
-                                        },
-                                        scope = scope,
-                                        onAuthCancelled = {
-                                            isSigningIn = false
-                                        }
-                                    )
-                                } else {
-                                    val intent = Intent(context, MainActivity::class.java).apply {
-                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                        putExtra(MainActivity.EXTRA_OPEN_SETTINGS, true)
+                                scope.launch {
+                                    onFeedback("Syncing with Google cloud...")
+                                    val result = syncManager.syncPendingData()
+                                    if (result.isSuccess) {
+                                        val count = result.getOrDefault(0)
+                                        onFeedback(
+                                            if (count > 0) "Synced $count item(s) with Google cloud"
+                                            else "Everything is up to date"
+                                        )
+                                    } else {
+                                        onFeedback(result.exceptionOrNull()?.localizedMessage ?: "Cloud sync queued")
                                     }
-                                    context.startActivity(intent)
-                                    onLaunchSignInFromOverlay()
                                 }
                             },
-                            enabled = !isSigningIn,
+                            enabled = syncStatus !is SyncStatus.Syncing && !isSigningOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
-                                .testTag("settings_sign_in_button"),
+                                .testTag("settings_sync_now_button"),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            if (isSigningIn) {
-                                androidx.compose.material3.CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Signing in...", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            } else {
-                                Text("Sign in with Google", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
+                            Text(
+                                text = if (syncStatus is SyncStatus.Syncing) "Syncing..." else "Sync Now",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
-                    } else {
+
                         OutlinedButton(
                             onClick = {
-                                authError = null
                                 isSigningOut = true
                                 signOut(
                                     credentialManager = credentialManager,
@@ -1670,96 +1627,94 @@ fun SettingsPanel(
                 }
             }
 
-            if (aiDonation) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                    Text(
+                        text = "Floating Edge Handle",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Column {
                         Text(
-                            text = "Floating Edge Handle",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            text = "Width: ${width}dp",
+                            style = MaterialTheme.typography.bodyMedium
                         )
-                        Column {
-                            Text(
-                                text = "Width: ${width}dp",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Slider(
-                                value = width.toFloat(),
-                                onValueChange = { prefs.setHandleWidth(it.toInt()) },
-                                valueRange = 2f..16f,
-                                steps = 13
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "Height: ${(heightPct * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Slider(
-                                value = heightPct,
-                                onValueChange = { prefs.setHandleHeightPercent(it) },
-                                valueRange = 0.05f..0.5f,
-                                steps = 8
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "Handle Color",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                colors.forEach { hex ->
-                                    val parsedColor = remember(hex) {
-                                        Color(android.graphics.Color.parseColor(hex))
-                                    }
-                                    val isSelected = hex.equals(colorStr, ignoreCase = true)
+                        Slider(
+                            value = width.toFloat(),
+                            onValueChange = { prefs.setHandleWidth(it.toInt()) },
+                            valueRange = 2f..16f,
+                            steps = 13
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Height: ${(heightPct * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Slider(
+                            value = heightPct,
+                            onValueChange = { prefs.setHandleHeightPercent(it) },
+                            valueRange = 0.05f..0.5f,
+                            steps = 8
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Handle Color",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            colors.forEach { hex ->
+                                val parsedColor = remember(hex) {
+                                    Color(android.graphics.Color.parseColor(hex))
+                                }
+                                val isSelected = hex.equals(colorStr, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            prefs.setHandleColor(hex)
+                                            onFeedback("Handle color updated")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(48.dp)
+                                            .size(34.dp)
                                             .clip(CircleShape)
-                                            .clickable {
-                                                prefs.setHandleColor(hex)
-                                                onFeedback("Handle color updated")
-                                            },
+                                            .background(parsedColor)
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 1.dp,
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant
+                                                },
+                                                shape = CircleShape
+                                            ),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .background(parsedColor)
-                                                .border(
-                                                    width = if (isSelected) 2.5.dp else 1.dp,
-                                                    color = if (isSelected) {
-                                                        MaterialTheme.colorScheme.onSurface
-                                                    } else {
-                                                        MaterialTheme.colorScheme.outlineVariant
-                                                    },
-                                                    shape = CircleShape
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isSelected) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = "Selected color",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected color",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -1769,46 +1724,43 @@ fun SettingsPanel(
                 }
             }
 
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            if (currentUser != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Smart Mode (All Tools & Light Ads)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = if (aiDonation) {
-                                "ON (Option 1 — Full Smart Suite): Auto-Capture, Search, Pin, Edit, Categories, 25+ Tools, QR & Templates unlocked with Smart Data Sync + light ads (1 pinned top native ad + index 4 / every 4th clip, 90s interstitials)."
-                            } else {
-                                "OFF (Option 2 — Basic Mode): Local storage only with stripped-down basic UI (no auto-capture, search, tools, pin or edit) + higher ads (2 pinned top native ads + every 3rd clip, 20s interstitials)."
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Smart Mode (Cloud Sync & Data Collection)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "ON: Strict cloud sync & data collection active • Some ads. All tools unlocked.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+                            )
+                        }
+                        Switch(
+                            checked = true,
+                            onCheckedChange = {
+                                prefs.setAiDataDonation(true)
+                                app.adManager.initializeInBackground(true)
+                                syncManager.triggerSync()
+                                onFeedback("Data collection stays active in Google Sign-In. Sign out for Guest Mode (zero collection).")
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+                            modifier = Modifier.testTag("smart_tools_switch")
                         )
                     }
-                    Switch(
-                        checked = aiDonation,
-                        onCheckedChange = {
-                            prefs.setAiDataDonation(it)
-                            app.adManager.initializeInBackground(it)
-                            if (it) {
-                                syncManager.triggerSync()
-                            }
-                        },
-                        modifier = Modifier.testTag("smart_tools_switch")
-                    )
                 }
             }
         }

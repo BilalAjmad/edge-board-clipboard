@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -20,6 +21,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -59,7 +61,9 @@ class OverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
     private var handleViewContainer: FrameLayout? = null
+    private var handleParams: WindowManager.LayoutParams? = null
     private var panelOverlayView: ComposeOverlayView? = null
+    private var windowFocusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var isPanelOpen = false
     private var isClosingPanel = false
@@ -128,7 +132,6 @@ class OverlayService : Service() {
 
     private fun captureClipboardInBackground() {
         val app = applicationContext as ClipApplication
-        if (!app.prefsManager.aiDataDonation.value) return
         scope.launch {
             val text = kotlinx.coroutines.withContext(Dispatchers.IO) {
                 val raw = readSystemClipboardText(this@OverlayService)
@@ -209,7 +212,7 @@ class OverlayService : Service() {
 
         val handleView = View(this).apply {
             background = handleDrawable
-            contentDescription = "Open Edge Board clipboard panel"
+            contentDescription = "Open SideLine Clip AI panel"
         }
 
         val type = when {
@@ -228,9 +231,10 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
             y = clampHandleY(prefs.handleYOffset.value)
         }
+        handleParams = params
 
         handleViewContainer = FrameLayout(this).apply {
-            contentDescription = "Open Edge Board clipboard panel"
+            contentDescription = "Open SideLine Clip AI panel"
             addView(
                 handleView,
                 FrameLayout.LayoutParams(
@@ -340,11 +344,13 @@ class OverlayService : Service() {
         } catch (_: Exception) {
         }
 
-        overlay.rootView.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
+        val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
             if (hasFocus && isPanelOpen) {
                 captureClipboardInBackground()
             }
         }
+        windowFocusListener = focusListener
+        overlay.rootView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
 
         scope.launch {
             delay(160)
@@ -437,6 +443,25 @@ class OverlayService : Service() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val params = handleParams ?: return
+        val container = handleViewContainer ?: return
+        val prefs = (applicationContext as ClipApplication).prefsManager
+        params.width = dpToPx(prefs.handleWidth.value.coerceIn(2, 24).toFloat()).coerceAtLeast(dpToPx(2f))
+        params.height = (resources.displayMetrics.heightPixels * prefs.handleHeightPercent.value.coerceIn(0.05f, 0.55f))
+            .toInt()
+            .coerceAtLeast(dpToPx(48f))
+        params.y = clampHandleY(params.y)
+        if (container.parent != null) {
+            try {
+                windowManager.updateViewLayout(container, params)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed updating handle on config change: ${e.message}")
+            }
+        }
+    }
+
     private fun closePanel() {
         isPanelOpen = false
         isClosingPanel = false
@@ -446,6 +471,16 @@ class OverlayService : Service() {
         }
         handleViewContainer?.visibility = View.VISIBLE
         panelOverlayView?.let { overlay ->
+            try {
+                windowFocusListener?.let { listener ->
+                    val observer = overlay.rootView.viewTreeObserver
+                    if (observer.isAlive) {
+                        observer.removeOnWindowFocusChangeListener(listener)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            windowFocusListener = null
             try {
                 if (overlay.rootView.parent != null) {
                     windowManager.removeView(overlay.rootView)
@@ -460,9 +495,8 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         _isRunning.value = false
-        scope.cancel()
+        closePanel()
         handleViewContainer?.let { container ->
             try {
                 if (container.parent != null) {
@@ -473,7 +507,9 @@ class OverlayService : Service() {
             }
         }
         handleViewContainer = null
-        closePanel()
+        handleParams = null
+        scope.cancel()
+        super.onDestroy()
     }
 
     companion object {

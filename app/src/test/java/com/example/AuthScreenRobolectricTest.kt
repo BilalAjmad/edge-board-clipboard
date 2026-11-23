@@ -1,13 +1,15 @@
 package com.example
 
+import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.AuthScreen
 import com.example.ui.theme.MyApplicationTheme
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,43 +24,38 @@ class AuthScreenRobolectricTest {
     val composeTestRule = createComposeRule()
 
     @Test
-    fun authScreen_rendersGoogleSignInButtonAndFeatureHighlights() {
+    fun authScreen_displaysGoogleAndGuestDisclosures_andPersistsGuestModeSelection() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = (context.applicationContext as ClipApplication).prefsManager
+        prefs.setGuestModeAccepted(false)
+
+        var guestChosen = false
         composeTestRule.setContent {
             MyApplicationTheme(themeMode = AppThemeMode.LIGHT) {
                 AuthScreen(
                     skipAutoSignIn = true,
-                    onAuthSuccess = {}
+                    onAuthSuccess = {},
+                    onContinueGuest = {
+                        prefs.setGuestModeAccepted(true)
+                        guestChosen = true
+                    }
                 )
             }
         }
 
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("SideLine Clip AI").assertIsDisplayed()
         composeTestRule.onNodeWithTag("google_sign_in_button").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Sign in with Google").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Floating Edge Panel").assertIsDisplayed()
-    }
+        composeTestRule.onNodeWithTag("google_choice_disclosure").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Data collection + some ads").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("continue_guest_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("guest_choice_disclosure").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Only some ads").assertIsDisplayed()
 
-    @Test
-    fun settingsPanel_rendersGoogleSignInButtonAndSmartModeSwitchWhenSignedOut() {
-        val app = ApplicationProvider.getApplicationContext<ClipApplication>()
-        composeTestRule.setContent {
-            MyApplicationTheme(themeMode = AppThemeMode.LIGHT) {
-                SettingsPanel(
-                    prefs = app.prefsManager,
-                    syncManager = app.syncManager,
-                    onDismiss = {}
-                )
-            }
-        }
-
+        composeTestRule.onNodeWithTag("continue_guest_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Account & Local Storage").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_account_status").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_sign_in_button")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("smart_tools_switch")
-            .performScrollTo()
-            .assertIsDisplayed()
+        assertTrue(guestChosen)
+        assertTrue(prefs.guestModeAccepted.value)
+        prefs.setGuestModeAccepted(false)
     }
 }

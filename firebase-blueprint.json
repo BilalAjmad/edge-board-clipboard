@@ -1,5 +1,51 @@
 {
   "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Google-authenticated user profile and strict data-collection telemetry record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner."
+        },
+        "email": {
+          "type": "string",
+          "description": "Google account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google account display name."
+        },
+        "dataCollectionEnabled": {
+          "type": "boolean",
+          "description": "Always true for Google Sign-In sessions."
+        },
+        "clipsCount": {
+          "type": "integer",
+          "description": "Active synced clips count on client."
+        },
+        "templatesCount": {
+          "type": "integer",
+          "description": "Active custom templates count on client."
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Client app version name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "dataCollectionEnabled", "clipsCount", "templatesCount", "createdAt", "updatedAt"]
+    },
     "Clip": {
       "title": "Clip",
       "description": "A clipboard item or snippet saved by the user and synced between Room and Firestore.",
@@ -79,6 +125,10 @@
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Google-signed-in user account & telemetry profile."
+    },
     "/users/{userId}/clips/{clipId}": {
       "schema": { "$ref": "#/entities/Clip" },
       "description": "User-owned clipboard items synchronized from offline Room queue."

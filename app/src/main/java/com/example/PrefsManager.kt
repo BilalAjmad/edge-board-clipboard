@@ -15,7 +15,7 @@ enum class AppThemeMode(val storageKey: String, val label: String) {
 
     companion object {
         fun fromKey(key: String?): AppThemeMode =
-            entries.firstOrNull { it.storageKey == key } ?: SYSTEM
+            entries.firstOrNull { it.storageKey == key } ?: LIGHT
     }
 }
 
@@ -28,7 +28,7 @@ class PrefsManager(context: Context) {
     private val _handleHeightPercent = MutableStateFlow(prefs.getFloat("handle_height_pct", 0.2f))
     val handleHeightPercent: StateFlow<Float> = _handleHeightPercent.asStateFlow()
 
-    private val _handleColor = MutableStateFlow(prefs.getString("handle_color", "#4CAF50") ?: "#4CAF50")
+    private val _handleColor = MutableStateFlow(prefs.getString("handle_color", "#10B981") ?: "#10B981")
     val handleColor: StateFlow<String> = _handleColor.asStateFlow()
 
     private val _handleYOffset = MutableStateFlow(prefs.getInt("handle_y", 0))
@@ -37,8 +37,11 @@ class PrefsManager(context: Context) {
     private val _aiDataDonation = MutableStateFlow(prefs.getBoolean("ai_data_donation", true))
     val aiDataDonation: StateFlow<Boolean> = _aiDataDonation.asStateFlow()
 
-    private val _themeMode = MutableStateFlow(AppThemeMode.fromKey(prefs.getString("theme_mode", AppThemeMode.SYSTEM.storageKey)))
+    private val _themeMode = MutableStateFlow(AppThemeMode.fromKey(prefs.getString("theme_mode", AppThemeMode.LIGHT.storageKey)))
     val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
+
+    private val _guestModeAccepted = MutableStateFlow(prefs.getBoolean("guest_mode_accepted", false))
+    val guestModeAccepted: StateFlow<Boolean> = _guestModeAccepted.asStateFlow()
 
     fun setHandleWidth(width: Int) {
         prefs.edit { putInt("handle_width", width) }
@@ -68,6 +71,19 @@ class PrefsManager(context: Context) {
     fun setThemeMode(mode: AppThemeMode) {
         prefs.edit { putString("theme_mode", mode.storageKey) }
         _themeMode.value = mode
+    }
+
+    fun setGuestModeAccepted(accepted: Boolean) {
+        prefs.edit { putBoolean("guest_mode_accepted", accepted) }
+        _guestModeAccepted.value = accepted
+    }
+
+    fun getLastSyncedUid(): String? = prefs.getString("last_synced_uid", null)
+
+    fun setLastSyncedUid(uid: String?) {
+        prefs.edit {
+            if (uid == null) remove("last_synced_uid") else putString("last_synced_uid", uid)
+        }
     }
 
     fun cycleThemeMode(): AppThemeMode {

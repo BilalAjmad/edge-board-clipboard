@@ -13,10 +13,13 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.example.BuildConfig
+import com.example.PrefsManager
 import com.example.R
 import com.example.ensureFirebaseInitialized
 import com.example.safeFirebaseAuth
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -47,7 +50,8 @@ class FirebaseSyncManager(
     context: Context,
     private val clipDao: ClipDao,
     private val templateDao: PromptTemplateDao,
-    private val isCloudBackupEnabled: () -> Boolean = { true }
+    private val isCloudBackupEnabled: () -> Boolean = { true },
+    private val prefsManager: PrefsManager = PrefsManager(context.applicationContext)
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -55,6 +59,9 @@ class FirebaseSyncManager(
 
     private val _syncStatus = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var authStateListener: FirebaseAuth.AuthStateListener? = null
 
     private val db: FirebaseFirestore? by lazy {
         try {
@@ -109,22 +116,25 @@ class FirebaseSyncManager(
 
     private fun registerAuthListener() {
         try {
-            auth?.addAuthStateListener { firebaseAuth ->
+            val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
                 if (firebaseAuth.currentUser != null) {
                     triggerSync()
+                } else {
+                    _syncStatus.value = SyncStatus.Idle
                 }
             }
+            authStateListener = listener
+            auth?.addAuthStateListener(listener)
         } catch (e: Exception) {
             Log.w(TAG, "Could not register auth listener: ${e.message}")
         }
     }
 
     private fun registerNetworkCallback() {
+        if ("robolectric" == Build.FINGERPRINT) return
         try {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-            val builder = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            cm.registerNetworkCallback(builder.build(), object : ConnectivityManager.NetworkCallback() {
+            val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     Log.d(TAG, "Network restored! Syncing pending offline queue to Firestore...")
                     triggerSync()
@@ -135,13 +145,35 @@ class FirebaseSyncManager(
                         updateOfflineStatusIfPending()
                     }
                 }
-            })
+            }
+            networkCallback = callback
+            val builder = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            cm.registerNetworkCallback(builder.build(), callback)
         } catch (e: Exception) {
             Log.w(TAG, "Could not register network callback: ${e.message}")
         }
     }
 
+    fun unregister() {
+        try {
+            authStateListener?.let { auth?.removeAuthStateListener(it) }
+            authStateListener = null
+        } catch (_: Exception) {
+        }
+        try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            networkCallback?.let { cm?.unregisterNetworkCallback(it) }
+            networkCallback = null
+        } catch (_: Exception) {
+        }
+    }
+
     private suspend fun updateOfflineStatusIfPending() {
+        if (!isCloudBackupEnabled()) {
+            _syncStatus.value = SyncStatus.Idle
+            return
+        }
         val pending = countPendingItems()
         if (!isNetworkAvailable()) {
             _syncStatus.value = SyncStatus.Offline(pending)
@@ -179,16 +211,30 @@ class FirebaseSyncManager(
     suspend fun syncPendingData(): Result<Int> = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             if (!isCloudBackupEnabled()) {
-                val pending = countPendingItems()
                 _syncStatus.value = SyncStatus.Idle
                 return@withContext Result.success(0)
             }
+
+            val currentUser = auth?.currentUser
+            val uid = currentUser?.uid
+            if (uid.isNullOrBlank()) {
+                _syncStatus.value = SyncStatus.AuthRequired(countPendingItems())
+                return@withContext Result.failure(IllegalStateException("Sign in with Google to sync to cloud."))
+            }
+
+            val previousUid = prefsManager.getLastSyncedUid()
+            if (previousUid != null && previousUid != uid) {
+                clipDao.markAllUnsyncedForAccountSwitch()
+                templateDao.markAllTemplatesUnsyncedForAccountSwitch()
+            }
+            if (previousUid != uid) {
+                prefsManager.setLastSyncedUid(uid)
+            }
+
             val unsyncedClips = clipDao.getUnsyncedClips()
             val deleteClips = clipDao.getPendingDeleteClips()
             val unsyncedTemplates = templateDao.getUnsyncedTemplates()
             val deleteTemplates = templateDao.getPendingDeleteTemplates()
-
-            val totalPending = unsyncedClips.size + deleteClips.size + unsyncedTemplates.size + deleteTemplates.size
 
             // Clean up local-only deletes that were never uploaded to Firestore
             val localOnlyClipDeletes = deleteClips.filter { !it.syncedToCloud }.map { it.id }
@@ -204,33 +250,17 @@ class FirebaseSyncManager(
             val cloudTemplateDeletes = deleteTemplates.filter { it.syncedToCloud }
             val cloudOpsTotal = unsyncedClips.size + cloudClipDeletes.size + unsyncedTemplates.size + cloudTemplateDeletes.size
 
-            if (cloudOpsTotal == 0) {
-                val uid = auth?.currentUser?.uid
-                if (uid.isNullOrBlank()) {
-                    _syncStatus.value = SyncStatus.Idle
-                } else {
-                    val current = _syncStatus.value
-                    val syncedAt = if (current is SyncStatus.Synced) current.lastSyncedAt else System.currentTimeMillis()
-                    _syncStatus.value = SyncStatus.Synced(0, syncedAt)
-                }
-                return@withContext Result.success(0)
-            }
-
-            val uid = auth?.currentUser?.uid
-            if (uid.isNullOrBlank()) {
-                _syncStatus.value = SyncStatus.AuthRequired(cloudOpsTotal)
-                return@withContext Result.failure(IllegalStateException("Sign in with Google to sync to cloud."))
-            }
-
             if (!isNetworkAvailable()) {
                 _syncStatus.value = SyncStatus.Offline(cloudOpsTotal)
-                scheduleGuaranteedBackgroundSync()
+                if (cloudOpsTotal > 0) {
+                    scheduleGuaranteedBackgroundSync()
+                }
                 return@withContext Result.failure(IllegalStateException("Offline: $cloudOpsTotal items queued."))
             }
 
             val firestore = db
             if (firestore == null) {
-                _syncStatus.value = SyncStatus.Error("Firestore unavailable", totalPending)
+                _syncStatus.value = SyncStatus.Error("Firestore unavailable", cloudOpsTotal)
                 return@withContext Result.failure(IllegalStateException("Firestore instance unavailable."))
             }
 
@@ -318,15 +348,19 @@ class FirebaseSyncManager(
                     totalCommitted += chunk.size
                 }
 
-                _syncStatus.value = SyncStatus.Synced(totalCommitted, System.currentTimeMillis())
-                Result.success(totalCommitted)
+                val pulledCount = pullRemoteData(firestore, uid)
+                syncUserProfileTelemetry(firestore, uid, currentUser)
+
+                val totalProcessed = totalCommitted + pulledCount
+                _syncStatus.value = SyncStatus.Synced(totalProcessed, System.currentTimeMillis())
+                Result.success(totalProcessed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 handleFirestoreError(e, OperationType.WRITE, "$basePath/clips")
                 val isNetworkError = !isNetworkAvailable() ||
                     (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.UNAVAILABLE)
-                if (isNetworkError) {
+                if (isNetworkError && cloudOpsTotal > 0) {
                     scheduleGuaranteedBackgroundSync()
                 }
                 _syncStatus.value = if (isNetworkError) {
@@ -335,6 +369,187 @@ class FirebaseSyncManager(
                     SyncStatus.Error(e.localizedMessage ?: "Cloud sync failed", cloudOpsTotal)
                 }
                 Result.failure(e)
+            }
+        }
+    }
+
+    private suspend fun pullRemoteData(firestore: FirebaseFirestore, uid: String): Int {
+        var pulled = 0
+        try {
+            val clipSnapshot = firestore.collection("users").document(uid)
+                .collection("clips").get().await()
+            for (doc in clipSnapshot.documents) {
+                val remoteText = doc.getString("text")?.trim().orEmpty()
+                if (remoteText.isBlank()) continue
+                val remoteCategory = sanitizeCategory(doc.getString("category") ?: "Text")
+                val remotePinned = doc.getBoolean("pinned") ?: false
+                val remoteClientTs = doc.getLong("clientTimestamp")?.takeIf { it > 0L } ?: System.currentTimeMillis()
+                val remoteCreatedAtMillis = doc.getTimestamp("createdAt")?.toDate()?.time ?: remoteClientTs
+
+                val existingByCloud = clipDao.getClipByCloudId(doc.id)
+                if (existingByCloud != null) {
+                    if (existingByCloud.pendingDelete || !existingByCloud.isSynced) continue
+                    val changed = remoteText != existingByCloud.text ||
+                        remoteCategory != existingByCloud.category ||
+                        remotePinned != existingByCloud.isPinned ||
+                        remoteClientTs > existingByCloud.timestamp
+                    if (!changed) continue
+
+                    if (remoteText != existingByCloud.text) {
+                        val collision = clipDao.getClipByTextAny(remoteText)
+                        if (collision != null && collision.id != existingByCloud.id) {
+                            if (!collision.pendingDelete) {
+                                clipDao.updateClip(
+                                    collision.copy(
+                                        cloudId = doc.id,
+                                        category = remoteCategory,
+                                        isPinned = collision.isPinned || remotePinned,
+                                        timestamp = maxOf(collision.timestamp, remoteClientTs),
+                                        isSynced = true,
+                                        syncedToCloud = true
+                                    )
+                                )
+                                clipDao.deleteClipById(existingByCloud.id)
+                                pulled++
+                            }
+                            continue
+                        }
+                    }
+                    clipDao.updateClip(
+                        existingByCloud.copy(
+                            text = remoteText,
+                            category = remoteCategory,
+                            isPinned = remotePinned,
+                            timestamp = maxOf(existingByCloud.timestamp, remoteClientTs),
+                            isSynced = true,
+                            syncedToCloud = true
+                        )
+                    )
+                    pulled++
+                } else {
+                    val existingByText = clipDao.getClipByTextAny(remoteText)
+                    if (existingByText != null) {
+                        if (existingByText.pendingDelete) continue
+                        clipDao.updateClip(
+                            existingByText.copy(
+                                cloudId = doc.id,
+                                category = if (remoteClientTs >= existingByText.timestamp) remoteCategory else existingByText.category,
+                                isPinned = existingByText.isPinned || remotePinned,
+                                timestamp = maxOf(existingByText.timestamp, remoteClientTs),
+                                isSynced = true,
+                                syncedToCloud = true
+                            )
+                        )
+                        pulled++
+                    } else {
+                        val insertedId = clipDao.insertClip(
+                            ClipItem(
+                                text = remoteText,
+                                category = remoteCategory,
+                                isPinned = remotePinned,
+                                timestamp = remoteClientTs,
+                                isSynced = true,
+                                cloudId = doc.id,
+                                pendingDelete = false,
+                                syncedToCloud = true,
+                                createdAtMillis = remoteCreatedAtMillis
+                            )
+                        )
+                        if (insertedId > 0L) pulled++
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Pull remote clips skipped: ${e.message}")
+        }
+
+        try {
+            val templateSnapshot = firestore.collection("users").document(uid)
+                .collection("templates").get().await()
+            for (doc in templateSnapshot.documents) {
+                val title = doc.getString("title")?.trim().orEmpty()
+                val body = doc.getString("templateText")?.trim().orEmpty()
+                if (title.isBlank() || body.isBlank()) continue
+                val category = doc.getString("category")?.trim()?.take(40)?.ifBlank { "Notes" } ?: "Notes"
+                val description = doc.getString("description")?.trim()?.take(300) ?: ""
+                val remoteUpdatedMillis = doc.getTimestamp("updatedAt")?.toDate()?.time ?: System.currentTimeMillis()
+                val remoteCreatedMillis = doc.getTimestamp("createdAt")?.toDate()?.time ?: remoteUpdatedMillis
+
+                val local = templateDao.getTemplateById(doc.id)
+                if (local != null && (local.pendingDelete || !local.isSynced)) continue
+
+                val needsUpsert = local == null ||
+                    remoteUpdatedMillis > local.updatedAtMillis ||
+                    local.title != title ||
+                    local.templateText != body ||
+                    local.category != category ||
+                    local.description != description
+
+                if (needsUpsert) {
+                    templateDao.upsertTemplate(
+                        PromptTemplateEntity(
+                            id = doc.id,
+                            title = title.take(120),
+                            category = category,
+                            description = description,
+                            templateText = body.take(20000),
+                            createdAtMillis = local?.createdAtMillis ?: remoteCreatedMillis,
+                            updatedAtMillis = remoteUpdatedMillis,
+                            isSynced = true,
+                            syncedToCloud = true,
+                            pendingDelete = false
+                        )
+                    )
+                    pulled++
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Pull remote templates skipped: ${e.message}")
+        }
+        return pulled
+    }
+
+    private suspend fun syncUserProfileTelemetry(
+        firestore: FirebaseFirestore,
+        uid: String,
+        user: FirebaseUser
+    ) {
+        val clipsCount = clipDao.getActiveClipCountSync()
+        val templatesCount = templateDao.getActiveTemplateCountSync()
+        val email = user.email?.trim()?.take(320).orEmpty()
+        val displayName = user.displayName?.trim()?.take(120).orEmpty()
+        val appVersion = try {
+            BuildConfig.VERSION_NAME.trim().take(40)
+        } catch (_: Exception) {
+            "1.0"
+        }
+
+        val updatePayload = buildMap<String, Any> {
+            if (email.isNotEmpty()) put("email", email)
+            if (displayName.isNotEmpty()) put("displayName", displayName)
+            put("dataCollectionEnabled", true)
+            put("clipsCount", clipsCount)
+            put("templatesCount", templatesCount)
+            if (appVersion.isNotEmpty()) put("appVersion", appVersion)
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+        val createPayload = updatePayload + mapOf(
+            "userId" to uid,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+
+        val userDoc = firestore.collection("users").document(uid)
+        try {
+            userDoc.update(updatePayload).await()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                userDoc.set(createPayload).await()
+            } else {
+                throw e
             }
         }
     }

@@ -10,6 +10,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.Bundle
 import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
@@ -45,6 +46,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
 import com.example.BuildConfig
 import com.example.data.ClipItem
+import com.google.ads.mediation.admob.AdMobAdapter
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdLoader
@@ -75,17 +77,20 @@ sealed interface ClipboardFeedRow {
 }
 
 object SmartAdPolicy {
-    const val SMART_ACTIONS_PER_AD = 3
-    const val SMART_COOLDOWN_MILLIS = 90_000L
-    const val SMART_TOP_PINNED_ADS = 1
-    const val SMART_INLINE_INTERVAL = 4
-    const val SMART_MAX_INLINE_ADS = 8
+    // Tier 1: Google Sign-In + Smart Sync ON ("Some ads" — 40s interstitial cooldown, 1 always / sometimes 2 top, every 4th clip)
+    const val GOOGLE_SMART_ACTIONS_PER_AD = 2
+    const val GOOGLE_SMART_COOLDOWN_MILLIS = 40_000L
+    const val GOOGLE_SMART_INLINE_INTERVAL = 4
+    const val GOOGLE_SMART_MAX_INLINE_ADS = 8
 
-    const val BASIC_ACTIONS_PER_AD = 1
-    const val BASIC_COOLDOWN_MILLIS = 20_000L
-    const val BASIC_TOP_PINNED_ADS = 2
-    const val BASIC_INLINE_INTERVAL = 3
-    const val BASIC_MAX_INLINE_ADS = 12
+    // Tier 2: Continue as Guest OR Google user with Smart Mode OFF ("Only ads" — 30s interstitial cooldown, 1 always / more often 2 top, every 3rd clip)
+    const val GUEST_ACTIONS_PER_AD = 1
+    const val GUEST_COOLDOWN_MILLIS = 30_000L
+    const val GUEST_INLINE_INTERVAL = 3
+    const val GUEST_MAX_INLINE_ADS = 12
+
+    fun isLightAdTier(isSignedInWithGoogle: Boolean, smartDataEnabled: Boolean): Boolean =
+        isSignedInWithGoogle && smartDataEnabled
 
     fun resolveNativeUnitId(configuredUnitId: String): String =
         configuredUnitId.trim().takeIf { it.startsWith("ca-app-pub-") } ?: ""
@@ -93,46 +98,69 @@ object SmartAdPolicy {
     fun resolveInterstitialUnitId(configuredUnitId: String): String =
         configuredUnitId.trim().takeIf { it.startsWith("ca-app-pub-") } ?: ""
 
-    fun pinnedTopAdCount(smartToolsEnabled: Boolean, isOnline: Boolean): Int {
-        if (!isOnline) return 0
-        return if (smartToolsEnabled) SMART_TOP_PINNED_ADS else BASIC_TOP_PINNED_ADS
+    fun cooldownMillis(isLightAdTier: Boolean): Long =
+        if (isLightAdTier) GOOGLE_SMART_COOLDOWN_MILLIS else GUEST_COOLDOWN_MILLIS
+
+    fun buildPrivacyAwareAdRequest(isLightAdTier: Boolean): AdRequest {
+        val builder = AdRequest.Builder()
+        if (!isLightAdTier) {
+            val extras = Bundle().apply { putString("npa", "1") }
+            builder.addNetworkExtrasBundle(AdMobAdapter::class.java, extras)
+        }
+        return builder.build()
     }
 
-    fun requiredActionsBeforeAd(smartToolsEnabled: Boolean): Int =
-        if (smartToolsEnabled) SMART_ACTIONS_PER_AD else BASIC_ACTIONS_PER_AD
+    /**
+     * Always shows 1 pinned native ad on top, and sometimes 2:
+     * - Guest / Smart-OFF tier: alternates 1 and 2 frequently (cycleSeed % 2 == 1 -> 2, else 1)
+     * - Google + Smart ON tier: mostly 1 and occasionally 2 (cycleSeed % 3 == 2 -> 2, else 1)
+     */
+    fun pinnedTopAdCount(isLightAdTier: Boolean, isOnline: Boolean, cycleSeed: Int = 0): Int {
+        if (!isOnline) return 0
+        val normalizedSeed = if (cycleSeed < 0) -cycleSeed else cycleSeed
+        return if (isLightAdTier) {
+            if (normalizedSeed % 3 == 2) 2 else 1
+        } else {
+            if (normalizedSeed % 2 == 1) 2 else 1
+        }
+    }
+
+    fun requiredActionsBeforeAd(isLightAdTier: Boolean): Int =
+        if (isLightAdTier) GOOGLE_SMART_ACTIONS_PER_AD else GUEST_ACTIONS_PER_AD
 
     fun shouldShowAd(
-        smartToolsEnabled: Boolean,
+        isLightAdTier: Boolean,
         isOnline: Boolean,
         actionsSinceLastAd: Int,
         nowMillis: Long,
         lastAdShownAtMillis: Long
     ): Boolean {
         if (!isOnline) return false
-        return if (smartToolsEnabled) {
+        return if (isLightAdTier) {
             if (lastAdShownAtMillis <= 0L) {
-                actionsSinceLastAd >= SMART_ACTIONS_PER_AD
+                actionsSinceLastAd >= GOOGLE_SMART_ACTIONS_PER_AD
             } else {
-                actionsSinceLastAd >= 1 && (nowMillis - lastAdShownAtMillis) >= SMART_COOLDOWN_MILLIS
+                actionsSinceLastAd >= 1 && (nowMillis - lastAdShownAtMillis) >= GOOGLE_SMART_COOLDOWN_MILLIS
             }
         } else {
-            actionsSinceLastAd >= BASIC_ACTIONS_PER_AD &&
-                (lastAdShownAtMillis <= 0L || (nowMillis - lastAdShownAtMillis) >= BASIC_COOLDOWN_MILLIS)
+            actionsSinceLastAd >= GUEST_ACTIONS_PER_AD &&
+                (lastAdShownAtMillis <= 0L || (nowMillis - lastAdShownAtMillis) >= GUEST_COOLDOWN_MILLIS)
         }
     }
 
     fun buildFeedItems(
         clips: List<ClipItem>,
-        smartToolsEnabled: Boolean,
-        isOnline: Boolean
+        isLightAdTier: Boolean,
+        isOnline: Boolean,
+        topCycleSeed: Int = 0
     ): List<ClipboardFeedRow> {
         if (clips.isEmpty()) return emptyList()
         if (!isOnline) {
             return clips.map { ClipboardFeedRow.ClipRow(it) }
         }
-        val interval = if (smartToolsEnabled) SMART_INLINE_INTERVAL else BASIC_INLINE_INTERVAL
-        val maxInlineAds = if (smartToolsEnabled) SMART_MAX_INLINE_ADS else BASIC_MAX_INLINE_ADS
-        val slotOffset = pinnedTopAdCount(smartToolsEnabled, isOnline)
+        val interval = if (isLightAdTier) GOOGLE_SMART_INLINE_INTERVAL else GUEST_INLINE_INTERVAL
+        val maxInlineAds = if (isLightAdTier) GOOGLE_SMART_MAX_INLINE_ADS else GUEST_MAX_INLINE_ADS
+        val slotOffset = pinnedTopAdCount(isLightAdTier, isOnline, topCycleSeed)
         val rows = ArrayList<ClipboardFeedRow>(clips.size + maxInlineAds)
         var adSlotsPlaced = 0
         clips.forEachIndexed { index, clip ->
@@ -166,10 +194,13 @@ class SmartAdManager(context: Context) {
     private var isLoadingAd = false
 
     @Volatile
-    private var lastSmartToolsEnabled = true
+    private var lastLightAdTier = true
 
     @Volatile
     private var preloadRetryAttempt = 0
+
+    @Volatile
+    private var topAdCycleCounter = 0
 
     private var retryJob: Job? = null
 
@@ -184,6 +215,10 @@ class SmartAdManager(context: Context) {
 
     init {
         registerConnectivityMonitor()
+    }
+
+    fun nextTopAdCycle(): Int = synchronized(this) {
+        topAdCycleCounter++
     }
 
     fun getCachedNativeAd(cacheKey: String): NativeAd? = synchronized(nativeAdLock) {
@@ -218,8 +253,8 @@ class SmartAdManager(context: Context) {
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     _isOnlineFlow.value = true
-                    initializeInBackground(lastSmartToolsEnabled)
-                    preloadIfNeeded(lastSmartToolsEnabled)
+                    initializeInBackground(lastLightAdTier)
+                    preloadIfNeeded(lastLightAdTier)
                 }
 
                 override fun onLost(network: Network) {
@@ -230,7 +265,7 @@ class SmartAdManager(context: Context) {
                     val hasNet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     _isOnlineFlow.value = hasNet
                     if (hasNet && interstitialAd == null) {
-                        preloadIfNeeded(lastSmartToolsEnabled)
+                        preloadIfNeeded(lastLightAdTier)
                     }
                 }
             }
@@ -250,18 +285,18 @@ class SmartAdManager(context: Context) {
         }
     }
 
-    fun initializeInBackground(smartToolsEnabled: Boolean) {
-        lastSmartToolsEnabled = smartToolsEnabled
+    fun initializeInBackground(isLightAdTier: Boolean) {
+        lastLightAdTier = isLightAdTier
         if ("robolectric" == Build.FINGERPRINT) return
         if (isInitialized) {
-            preloadIfNeeded(smartToolsEnabled)
+            preloadIfNeeded(isLightAdTier)
             return
         }
         isInitialized = true
         ioScope.launch {
             try {
                 MobileAds.initialize(appContext) {
-                    preloadIfNeeded(lastSmartToolsEnabled)
+                    preloadIfNeeded(lastLightAdTier)
                 }
             } catch (e: Exception) {
                 isInitialized = false
@@ -270,8 +305,8 @@ class SmartAdManager(context: Context) {
         }
     }
 
-    fun preloadIfNeeded(smartToolsEnabled: Boolean) {
-        lastSmartToolsEnabled = smartToolsEnabled
+    fun preloadIfNeeded(isLightAdTier: Boolean) {
+        lastLightAdTier = isLightAdTier
         if ("robolectric" == Build.FINGERPRINT) return
         if (interstitialAd != null || isLoadingAd || !isNetworkAvailable()) return
         val configuredId = try {
@@ -291,7 +326,7 @@ class SmartAdManager(context: Context) {
                 InterstitialAd.load(
                     appContext,
                     unitId,
-                    AdRequest.Builder().build(),
+                    SmartAdPolicy.buildPrivacyAwareAdRequest(isLightAdTier),
                     object : InterstitialAdLoadCallback() {
                         override fun onAdLoaded(ad: InterstitialAd) {
                             isLoadingAd = false
@@ -321,7 +356,7 @@ class SmartAdManager(context: Context) {
         retryJob = ioScope.launch {
             delay(delayMs)
             if (interstitialAd == null && isNetworkAvailable()) {
-                preloadIfNeeded(lastSmartToolsEnabled)
+                preloadIfNeeded(lastLightAdTier)
             }
         }
     }
@@ -337,14 +372,14 @@ class SmartAdManager(context: Context) {
      */
     fun recordOverlayAction(
         context: Context,
-        smartToolsEnabled: Boolean,
+        isLightAdTier: Boolean,
         onCloseOverlay: (() -> Unit)? = null
     ): Boolean {
-        lastSmartToolsEnabled = smartToolsEnabled
+        lastLightAdTier = isLightAdTier
         val nextCount = prefs.getInt(KEY_ACTION_COUNT, 0) + 1
         prefs.edit { putInt(KEY_ACTION_COUNT, nextCount) }
 
-        initializeInBackground(smartToolsEnabled)
+        initializeInBackground(isLightAdTier)
 
         val now = System.currentTimeMillis()
         val lastShown = prefs.getLong(KEY_LAST_SHOWN_AT, 0L)
@@ -355,7 +390,7 @@ class SmartAdManager(context: Context) {
             online &&
             adToShow != null &&
             SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = smartToolsEnabled,
+                isLightAdTier = isLightAdTier,
                 isOnline = online,
                 actionsSinceLastAd = nextCount,
                 nowMillis = now,
@@ -385,12 +420,8 @@ class SmartAdManager(context: Context) {
             }
         }
 
-        val threshold = SmartAdPolicy.requiredActionsBeforeAd(smartToolsEnabled)
-        val cooldownMillis = if (smartToolsEnabled) {
-            SmartAdPolicy.SMART_COOLDOWN_MILLIS
-        } else {
-            SmartAdPolicy.BASIC_COOLDOWN_MILLIS
-        }
+        val threshold = SmartAdPolicy.requiredActionsBeforeAd(isLightAdTier)
+        val cooldownMillis = SmartAdPolicy.cooldownMillis(isLightAdTier)
         if (nextCount >= threshold || (lastShown > 0L && (now - lastShown) >= cooldownMillis)) {
             prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
         }
@@ -408,7 +439,7 @@ class SmartAdManager(context: Context) {
             interstitialAd = null
         }
         if (ad == null || activity.isFinishing || activity.isDestroyed) {
-            preloadIfNeeded(lastSmartToolsEnabled)
+            preloadIfNeeded(lastLightAdTier)
             return false
         }
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
@@ -417,12 +448,12 @@ class SmartAdManager(context: Context) {
             }
 
             override fun onAdDismissedFullScreenContent() {
-                preloadIfNeeded(lastSmartToolsEnabled)
+                preloadIfNeeded(lastLightAdTier)
                 onFinished()
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                preloadIfNeeded(lastSmartToolsEnabled)
+                preloadIfNeeded(lastLightAdTier)
                 onFinished()
             }
         }
@@ -431,31 +462,31 @@ class SmartAdManager(context: Context) {
             true
         } catch (e: Exception) {
             Log.w(TAG, "AdHostActivity failed to show ad: ${e.message}")
-            preloadIfNeeded(lastSmartToolsEnabled)
+            preloadIfNeeded(lastLightAdTier)
             false
         }
     }
 
     fun recordSmartAction(
         activity: Activity?,
-        smartToolsEnabled: Boolean
+        isLightAdTier: Boolean
     ): Boolean {
-        lastSmartToolsEnabled = smartToolsEnabled
+        lastLightAdTier = isLightAdTier
         val nextCount = prefs.getInt(KEY_ACTION_COUNT, 0) + 1
         prefs.edit { putInt(KEY_ACTION_COUNT, nextCount) }
 
-        initializeInBackground(smartToolsEnabled)
+        initializeInBackground(isLightAdTier)
 
         if (tryShowInterstitialNow(
                 activity = activity,
-                smartToolsEnabled = smartToolsEnabled,
+                isLightAdTier = isLightAdTier,
                 actionCount = nextCount
             )
         ) {
             return true
         }
 
-        val threshold = SmartAdPolicy.requiredActionsBeforeAd(smartToolsEnabled)
+        val threshold = SmartAdPolicy.requiredActionsBeforeAd(isLightAdTier)
         if (nextCount >= threshold) {
             prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
         }
@@ -464,25 +495,25 @@ class SmartAdManager(context: Context) {
 
     fun maybeShowPendingInterstitial(
         activity: Activity?,
-        smartToolsEnabled: Boolean
+        isLightAdTier: Boolean
     ): Boolean {
-        lastSmartToolsEnabled = smartToolsEnabled
+        lastLightAdTier = isLightAdTier
         val count = prefs.getInt(KEY_ACTION_COUNT, 0)
         val pending = prefs.getBoolean(KEY_PENDING_AUTO_INTERSTITIAL, false)
-        val threshold = SmartAdPolicy.requiredActionsBeforeAd(smartToolsEnabled)
+        val threshold = SmartAdPolicy.requiredActionsBeforeAd(isLightAdTier)
         if (!pending && count < threshold) {
             return false
         }
         return tryShowInterstitialNow(
             activity = activity,
-            smartToolsEnabled = smartToolsEnabled,
+            isLightAdTier = isLightAdTier,
             actionCount = maxOf(count, threshold)
         )
     }
 
     private fun tryShowInterstitialNow(
         activity: Activity?,
-        smartToolsEnabled: Boolean,
+        isLightAdTier: Boolean,
         actionCount: Int
     ): Boolean {
         val canUseRealSdk = "robolectric" != Build.FINGERPRINT &&
@@ -497,7 +528,7 @@ class SmartAdManager(context: Context) {
         val lastShown = prefs.getLong(KEY_LAST_SHOWN_AT, 0L)
         val adToShow = interstitialAd ?: return false
         if (!SmartAdPolicy.shouldShowAd(
-                smartToolsEnabled = smartToolsEnabled,
+                isLightAdTier = isLightAdTier,
                 isOnline = online,
                 actionsSinceLastAd = actionCount,
                 nowMillis = now,
@@ -516,11 +547,11 @@ class SmartAdManager(context: Context) {
 
         adToShow.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
-                preloadIfNeeded(lastSmartToolsEnabled)
+                preloadIfNeeded(lastLightAdTier)
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                preloadIfNeeded(lastSmartToolsEnabled)
+                preloadIfNeeded(lastLightAdTier)
             }
         }
         return try {
@@ -554,7 +585,7 @@ class SmartAdManager(context: Context) {
 
     companion object {
         private const val TAG = "SmartAdManager"
-        private const val MAX_CACHED_NATIVE_ADS = 16
+        private const val MAX_CACHED_NATIVE_ADS = 36
         private const val KEY_ACTION_COUNT = "actions_since_last_ad"
         private const val KEY_LAST_SHOWN_AT = "last_ad_shown_at"
         private const val KEY_PENDING_AUTO_INTERSTITIAL = "pending_auto_interstitial"
@@ -564,22 +595,24 @@ class SmartAdManager(context: Context) {
 @Composable
 fun PinnedTopNativeAds(
     adManager: SmartAdManager,
-    smartToolsEnabled: Boolean,
+    isLightAdTier: Boolean,
     isOnline: Boolean,
     surfaceKey: String,
+    cycleSeed: Int = 0,
     modifier: Modifier = Modifier,
     onAdOpened: () -> Unit = {}
 ) {
-    val topCount = SmartAdPolicy.pinnedTopAdCount(smartToolsEnabled, isOnline)
+    val topCount = SmartAdPolicy.pinnedTopAdCount(isLightAdTier, isOnline, cycleSeed)
     if (topCount <= 0 || "robolectric" == Build.FINGERPRINT) return
 
+    val maxTopHeight = if (surfaceKey == "overlay") 220.dp else 260.dp
     Column(
         modifier = modifier
             .fillMaxWidth()
             .then(
                 if (topCount > 1) {
                     Modifier
-                        .heightIn(max = 280.dp)
+                        .heightIn(max = maxTopHeight)
                         .verticalScroll(rememberScrollState())
                 } else {
                     Modifier
@@ -592,7 +625,7 @@ fun PinnedTopNativeAds(
                 adManager = adManager,
                 slotIndex = slotIndex,
                 surfaceKey = surfaceKey,
-                smartToolsEnabled = smartToolsEnabled,
+                isLightAdTier = isLightAdTier,
                 onAdOpened = onAdOpened
             )
         }
@@ -605,7 +638,7 @@ fun NativeClipAdCard(
     slotIndex: Int,
     surfaceKey: String,
     modifier: Modifier = Modifier,
-    smartToolsEnabled: Boolean = true,
+    isLightAdTier: Boolean = true,
     onAdOpened: () -> Unit = {}
 ) {
     val canTryRealAd = "robolectric" != Build.FINGERPRINT && adManager.isNetworkAvailable()
@@ -626,9 +659,9 @@ fun NativeClipAdCard(
     var loadedNativeAd by remember(cacheKey) { mutableStateOf(adManager.getCachedNativeAd(cacheKey)) }
     var loadAttempt by remember(cacheKey) { mutableIntStateOf(0) }
 
-    LaunchedEffect(cacheKey, nativeUnitId, canTryRealAd, loadAttempt, smartToolsEnabled) {
+    LaunchedEffect(cacheKey, nativeUnitId, canTryRealAd, loadAttempt, isLightAdTier) {
         if (!canTryRealAd || nativeUnitId.isBlank() || loadedNativeAd != null) return@LaunchedEffect
-        adManager.initializeInBackground(smartToolsEnabled)
+        adManager.initializeInBackground(isLightAdTier)
         try {
             val adLoader = AdLoader.Builder(context, nativeUnitId)
                 .forNativeAd { ad ->
@@ -656,7 +689,7 @@ fun NativeClipAdCard(
             if (loadAttempt > 0) {
                 delay(5000)
             }
-            adLoader.loadAd(AdRequest.Builder().build())
+            adLoader.loadAd(SmartAdPolicy.buildPrivacyAwareAdRequest(isLightAdTier))
         } catch (e: Exception) {
             Log.w("NativeClipAdCard", "Native ad load skipped: ${e.message}")
         }
@@ -872,7 +905,10 @@ fun NativeClipAdCard(
                     media?.visibility = View.GONE
                 }
 
-                nativeAdView.setNativeAd(nativeAd)
+                if (nativeAdView.tag !== nativeAd) {
+                    nativeAdView.tag = nativeAd
+                    nativeAdView.setNativeAd(nativeAd)
+                }
             }
         )
     }

@@ -231,3 +231,49 @@ test("Authenticated owner: valid PromptTemplate create with optional description
     })
   );
 });
+
+test("Authenticated owner: UserProfile telemetry create & update succeed, rejects disabled dataCollection or cross-user access", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const created = new Date(Date.now() - 3000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      displayName: "Alice",
+      dataCollectionEnabled: true,
+      clipsCount: 5,
+      templatesCount: 2,
+      appVersion: "1.0",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      clipsCount: 7,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject disabling dataCollectionEnabled in Google mode
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      dataCollectionEnabled: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject unauthenticated and cross-user reads/writes
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      clipsCount: 99,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});

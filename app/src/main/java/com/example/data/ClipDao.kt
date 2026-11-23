@@ -72,6 +72,12 @@ interface ClipDao {
     @Query("UPDATE clips SET isSynced = 1, syncedToCloud = 1 WHERE id IN (:ids)")
     suspend fun markAsSynced(ids: List<Int>)
 
+    @Query("UPDATE clips SET isSynced = 0, syncedToCloud = 0")
+    suspend fun markAllUnsyncedForAccountSwitch()
+
+    @Query("SELECT COUNT(*) FROM clips WHERE pendingDelete = 0")
+    suspend fun getActiveClipCountSync(): Int
+
     @Query("SELECT (SELECT COUNT(*) FROM clips WHERE isSynced = 0 OR pendingDelete = 1) + (SELECT COUNT(*) FROM prompt_templates WHERE isSynced = 0 OR pendingDelete = 1)")
     fun getUnsyncedCountFlow(): Flow<Int>
 }
@@ -102,8 +108,14 @@ interface PromptTemplateDao {
     @Query("UPDATE prompt_templates SET isSynced = 1, syncedToCloud = 1 WHERE id IN (:ids)")
     suspend fun markTemplatesSynced(ids: List<String>)
 
+    @Query("UPDATE prompt_templates SET isSynced = 0, syncedToCloud = 0")
+    suspend fun markAllTemplatesUnsyncedForAccountSwitch()
+
     @Query("DELETE FROM prompt_templates")
     suspend fun hardDeleteAllTemplates()
+
+    @Query("SELECT COUNT(*) FROM prompt_templates WHERE pendingDelete = 0")
+    suspend fun getActiveTemplateCountSync(): Int
 
     @Query("SELECT COUNT(*) FROM prompt_templates")
     suspend fun getTemplateCountSync(): Int

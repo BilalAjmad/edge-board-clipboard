@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/edge_board_logo_1783864019387"
+        android:drawable="@drawable/sideline_white_logo_1795416668254"
         android:gravity="center" />
 </layer-list>

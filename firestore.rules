@@ -68,6 +68,45 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 320)) &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+             data.dataCollectionEnabled is bool &&
+             data.dataCollectionEnabled == true &&
+             data.clipsCount is int &&
+             data.clipsCount >= 0 &&
+             data.templatesCount is int &&
+             data.templatesCount >= 0 &&
+             (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 40)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'dataCollectionEnabled', 'clipsCount', 'templatesCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'displayName', 'dataCollectionEnabled', 'clipsCount', 'templatesCount', 'appVersion', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'dataCollectionEnabled', 'clipsCount', 'templatesCount', 'appVersion', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
     match /users/{userId}/clips/{clipId} {
       allow get: if isOwner(userId) && isValidId(clipId);
       allow list: if isOwner(userId);

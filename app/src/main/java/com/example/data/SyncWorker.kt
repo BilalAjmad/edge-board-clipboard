@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.ClipApplication
+import com.example.safeCurrentUser
 
 class SyncWorker(
     appContext: Context,
@@ -12,8 +13,11 @@ class SyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? ClipApplication ?: return Result.failure()
-        if (!app.prefsManager.aiDataDonation.value) {
+        if (safeCurrentUser(applicationContext) == null) {
             return Result.success()
+        }
+        if (!app.prefsManager.aiDataDonation.value) {
+            app.prefsManager.setAiDataDonation(true)
         }
 
         val outcome = app.syncManager.syncPendingData()
@@ -31,6 +35,6 @@ class SyncWorker(
     }
 
     companion object {
-        const val UNIQUE_SYNC_WORK_NAME = "edge_board_guaranteed_cloud_sync"
+        const val UNIQUE_SYNC_WORK_NAME = "sideline_clip_ai_guaranteed_cloud_sync"
     }
 }

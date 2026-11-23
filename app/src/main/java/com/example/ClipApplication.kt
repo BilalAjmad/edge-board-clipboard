@@ -21,7 +21,8 @@ class ClipApplication : Application() {
             context = this,
             clipDao = database.clipDao(),
             templateDao = database.promptTemplateDao(),
-            isCloudBackupEnabled = { prefsManager.aiDataDonation.value }
+            isCloudBackupEnabled = { safeCurrentUser(this) != null },
+            prefsManager = prefsManager
         )
     }
     val repository by lazy {
@@ -35,10 +36,16 @@ class ClipApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         ensureFirebaseInitialized(this)
-        adManager.initializeInBackground(prefsManager.aiDataDonation.value)
+        val isSignedInWithGoogle = safeCurrentUser(this) != null
+        if (isSignedInWithGoogle && !prefsManager.aiDataDonation.value) {
+            prefsManager.setAiDataDonation(true)
+        }
+        adManager.initializeInBackground(isSignedInWithGoogle)
         appScope.launch {
             repository.migrateLegacyTemplatesIfNeeded(this@ClipApplication)
-            syncManager.triggerSync()
+            if (safeCurrentUser(this@ClipApplication) != null) {
+                syncManager.triggerSync()
+            }
         }
     }
 }

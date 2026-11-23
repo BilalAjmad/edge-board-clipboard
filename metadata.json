@@ -1,6 +1,6 @@
 {
-  "name": "Edge Board",
-  "description": "A production-ready clipboard manager edge panel.",
+  "name": "SideLine Clip AI",
+  "description": "SideLine Clip AI: floating side-line clipboard & prompt bar built strictly for AI users and power users.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

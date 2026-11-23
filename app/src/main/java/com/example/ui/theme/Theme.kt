@@ -102,7 +102,7 @@ fun isDarkAppearance(themeMode: AppThemeMode): Boolean = when (themeMode) {
 
 @Composable
 fun MyApplicationTheme(
-    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    themeMode: AppThemeMode = AppThemeMode.LIGHT,
     darkTheme: Boolean = isDarkAppearance(themeMode),
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit

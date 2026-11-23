@@ -66,4 +66,51 @@ class ExampleUnitTest {
         assertTrue(bullets.lines().size >= 2)
         assertTrue(bullets.lines().all { it.startsWith("• ") })
     }
+
+    @Test
+    fun smartAdPolicy_tierCooldownsAndTopSlotsMatchSpec() {
+        assertEquals(40_000L, com.example.ads.SmartAdPolicy.cooldownMillis(isLightAdTier = true))
+        assertEquals(30_000L, com.example.ads.SmartAdPolicy.cooldownMillis(isLightAdTier = false))
+        assertEquals(1, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = true, isOnline = true, cycleSeed = 0))
+        assertEquals(2, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = true, isOnline = true, cycleSeed = 2))
+        assertEquals(1, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = false, isOnline = true, cycleSeed = 0))
+        assertEquals(2, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = false, isOnline = true, cycleSeed = 1))
+        assertEquals(0, com.example.ads.SmartAdPolicy.pinnedTopAdCount(isLightAdTier = false, isOnline = false, cycleSeed = 1))
+        assertTrue(com.example.ads.SmartAdPolicy.isLightAdTier(isSignedInWithGoogle = true, smartDataEnabled = true))
+        assertFalse(com.example.ads.SmartAdPolicy.isLightAdTier(isSignedInWithGoogle = true, smartDataEnabled = false))
+        assertFalse(com.example.ads.SmartAdPolicy.isLightAdTier(isSignedInWithGoogle = false, smartDataEnabled = true))
+
+        // Cooldown enforcement
+        val now = 200_000L
+        assertFalse(com.example.ads.SmartAdPolicy.shouldShowAd(isLightAdTier = true, isOnline = false, actionsSinceLastAd = 5, nowMillis = now, lastAdShownAtMillis = 0L))
+        assertFalse(com.example.ads.SmartAdPolicy.shouldShowAd(isLightAdTier = true, isOnline = true, actionsSinceLastAd = 3, nowMillis = now, lastAdShownAtMillis = now - 35_000L))
+        assertTrue(com.example.ads.SmartAdPolicy.shouldShowAd(isLightAdTier = true, isOnline = true, actionsSinceLastAd = 1, nowMillis = now, lastAdShownAtMillis = now - 40_000L))
+        assertFalse(com.example.ads.SmartAdPolicy.shouldShowAd(isLightAdTier = false, isOnline = true, actionsSinceLastAd = 5, nowMillis = now, lastAdShownAtMillis = now - 25_000L))
+        assertTrue(com.example.ads.SmartAdPolicy.shouldShowAd(isLightAdTier = false, isOnline = true, actionsSinceLastAd = 1, nowMillis = now, lastAdShownAtMillis = now - 30_000L))
+
+        // Inline feed intervals: every 4 clips for Google+Smart ON, every 3 clips for Guest / Smart OFF
+        val clips = (1..8).map { idx -> com.example.data.ClipItem(id = idx, text = "Clip $idx", timestamp = idx.toLong()) }
+        val smartRows = com.example.ads.SmartAdPolicy.buildFeedItems(clips = clips, isLightAdTier = true, isOnline = true, topCycleSeed = 0)
+        assertEquals(10, smartRows.size)
+        assertTrue(smartRows[4] is com.example.ads.ClipboardFeedRow.InlineAdRow)
+        assertTrue(smartRows[9] is com.example.ads.ClipboardFeedRow.InlineAdRow)
+
+        val guestRows = com.example.ads.SmartAdPolicy.buildFeedItems(clips = clips, isLightAdTier = false, isOnline = true, topCycleSeed = 1)
+        assertEquals(10, guestRows.size)
+        assertTrue(guestRows[3] is com.example.ads.ClipboardFeedRow.InlineAdRow)
+        assertTrue(guestRows[7] is com.example.ads.ClipboardFeedRow.InlineAdRow)
+
+        assertEquals("", com.example.ads.SmartAdPolicy.resolveNativeUnitId("YOUR_ADMOB_NATIVE_AD_UNIT_ID"))
+        assertEquals("ca-app-pub-123/456", com.example.ads.SmartAdPolicy.resolveInterstitialUnitId(" ca-app-pub-123/456 "))
+    }
+
+    @Test
+    fun templateVariables_extractAndFillWorkCorrectly() {
+        val template = "Act as {role} and explain {topic} in {tone} tone."
+        assertEquals(listOf("role", "topic", "tone"), com.example.ui.extractTemplateVariables(template))
+        assertEquals(
+            "Act as Architect and explain SideLine Clip AI in clear tone.",
+            com.example.ui.fillTemplateVariables(template, mapOf("role" to "Architect", "topic" to "SideLine Clip AI", "tone" to "clear"))
+        )
+    }
 }

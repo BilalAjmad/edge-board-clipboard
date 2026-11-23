@@ -19,7 +19,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,10 +83,14 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -164,26 +170,45 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme(themeMode = themeMode) {
                 val currentUser by remember { safeAuthStateFlow(this@MainActivity) }
                     .collectAsStateWithLifecycle(initialValue = safeCurrentUser(this@MainActivity))
-                var justSignedOut by remember { mutableStateOf(false) }
+                val guestModeAccepted by app.prefsManager.guestModeAccepted.collectAsStateWithLifecycle()
+                var justSignedOut by rememberSaveable { mutableStateOf(false) }
                 val requireAuth = ("robolectric" != Build.FINGERPRINT) || enforceAuthInTests
 
-                LaunchedEffect(currentUser, requireAuth) {
-                    if (requireAuth && currentUser == null && OverlayService.isRunning.value) {
+                LaunchedEffect(currentUser) {
+                    if (currentUser != null) {
+                        app.prefsManager.setGuestModeAccepted(false)
+                        app.prefsManager.setAiDataDonation(true)
+                        justSignedOut = false
+                        app.syncManager.triggerSync()
+                    }
+                }
+
+                LaunchedEffect(currentUser, requireAuth, guestModeAccepted) {
+                    if (requireAuth && currentUser == null && !guestModeAccepted && OverlayService.isRunning.value) {
                         stopService(Intent(this@MainActivity, OverlayService::class.java))
                     }
                 }
 
-                if (requireAuth && currentUser == null) {
+                if (requireAuth && currentUser == null && !guestModeAccepted) {
                     AuthScreen(
                         skipAutoSignIn = justSignedOut,
-                        onAuthSuccess = { justSignedOut = false }
+                        onAuthSuccess = {
+                            justSignedOut = false
+                            app.prefsManager.setGuestModeAccepted(false)
+                        },
+                        onContinueGuest = {
+                            app.prefsManager.setGuestModeAccepted(true)
+                        }
                     )
                 } else {
                     key(currentUser?.uid ?: "local_guest") {
-                        EdgeBoardDashboard(
+                        SideLineClipDashboard(
                             app = app,
                             user = currentUser,
-                            onSignedOut = { justSignedOut = true }
+                            onSignedOut = {
+                                justSignedOut = true
+                                app.prefsManager.setGuestModeAccepted(false)
+                            }
                         )
                     }
                 }
@@ -193,7 +218,7 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun EdgeBoardDashboard(
+    private fun SideLineClipDashboard(
         app: ClipApplication,
         user: FirebaseUser?,
         onSignedOut: () -> Unit
@@ -205,7 +230,12 @@ class MainActivity : ComponentActivity() {
         val clips by viewModel.allClips.collectAsStateWithLifecycle()
         val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
         val prefs = app.prefsManager
-        val showExtraFeatures by prefs.aiDataDonation.collectAsStateWithLifecycle()
+        val smartDataEnabled by prefs.aiDataDonation.collectAsStateWithLifecycle()
+        val isLightAdTier = SmartAdPolicy.isLightAdTier(
+            isSignedInWithGoogle = user != null,
+            smartDataEnabled = smartDataEnabled
+        )
+        val topAdCycleSeed = remember { app.adManager.nextTopAdCycle() }
         val isOnline by app.adManager.isOnlineFlow.collectAsStateWithLifecycle()
         val themeMode by prefs.themeMode.collectAsStateWithLifecycle()
         val isServiceRunning by OverlayService.isRunning.collectAsStateWithLifecycle()
@@ -259,16 +289,16 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        DisposableEffect(lifecycleOwner, showExtraFeatures) {
+        DisposableEffect(lifecycleOwner, isLightAdTier) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
-                    if (showExtraFeatures) {
+                    if (isLightAdTier) {
                         app.syncManager.triggerSync()
                     }
                     val newHasPermission = checkOverlayPermission(this@MainActivity)
                     app.adManager.maybeShowPendingInterstitial(
                         activity = this@MainActivity,
-                        smartToolsEnabled = showExtraFeatures
+                        isLightAdTier = isLightAdTier
                     )
                     if (!hasPermission && newHasPermission && !OverlayService.isRunning.value) {
                         startOverlayService()
@@ -282,22 +312,9 @@ class MainActivity : ComponentActivity() {
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        LaunchedEffect(showExtraFeatures) {
-            app.adManager.initializeInBackground(showExtraFeatures)
-            if (showExtraFeatures) {
-                app.syncManager.triggerSync()
-            } else {
-                selectedCategory = "All"
-                searchQuery = ""
-            }
-            if (hasPermission && !OverlayService.isRunning.value) {
-                startOverlayService()
-            }
-        }
-
-        LaunchedEffect(Unit) {
-            app.adManager.initializeInBackground(showExtraFeatures)
-            if (showExtraFeatures) {
+        LaunchedEffect(user?.uid, isLightAdTier) {
+            app.adManager.initializeInBackground(isLightAdTier)
+            if (user != null) {
                 app.syncManager.triggerSync()
             }
             if (hasPermission && !OverlayService.isRunning.value) {
@@ -310,17 +327,31 @@ class MainActivity : ComponentActivity() {
                 topBar = {
                     TopAppBar(
                         title = {
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.app_name),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.sideline_white_logo_1795416668254),
+                                    contentDescription = stringResource(R.string.app_name),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
                                 )
-                                Text(
-                                    text = "${clips.size} clips saved • ${themeMode.label}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.app_name),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${clips.size} clips saved • ${themeMode.label}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
@@ -400,46 +431,7 @@ class MainActivity : ComponentActivity() {
                             .widthIn(max = 840.dp)
                             .fillMaxSize()
                     ) {
-                        if (!showExtraFeatures) {
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                                    .testTag("smart_mode_off_banner"),
-                                shape = RoundedCornerShape(18.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                        Text(
-                                            text = "Basic Ad-Heavy Mode",
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                                        )
-                                        Text(
-                                            text = "Smart Mode is OFF: Search, Categories, Pin, Edit, Templates, Auto-Capture & 25+ Tools are disabled with heavy ads. Enable Smart Mode free for full power + light ads.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                                        )
-                                    }
-                                    Button(
-                                        onClick = {
-                                            prefs.setAiDataDonation(true)
-                                            showFeedback("Smart Mode enabled")
-                                        },
-                                        modifier = Modifier.testTag("enable_smart_mode_banner_button")
-                                    ) {
-                                        Text("Enable", fontSize = 12.sp)
-                                    }
-                                }
-                            }
-                        } else if (!hasPermission) {
+                        if (!hasPermission) {
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -474,48 +466,44 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        if (showExtraFeatures) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                                    .testTag("dashboard_search_input"),
-                                placeholder = { Text("Search clipboard history...") },
-                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                trailingIcon = {
-                                    if (searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { searchQuery = "" }) {
-                                            Icon(Icons.Default.Close, contentDescription = "Clear search")
-                                        }
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .testTag("dashboard_search_input"),
+                            placeholder = { Text("Search clipboard history...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear search")
                                     }
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                                )
-                            )
-                        }
-
-                        if (showExtraFeatures) {
-                            val categories = listOf("All", "Link", "Code", "Email", "Phone", "Snippet", "Text")
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                categories.forEach { cat ->
-                                    FilterChip(
-                                        selected = selectedCategory == cat,
-                                        onClick = { selectedCategory = cat },
-                                        label = { Text(cat, fontSize = 12.sp) }
-                                    )
                                 }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                            )
+                        )
+
+                        val categories = listOf("All", "Link", "Code", "Email", "Phone", "Snippet", "Text")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            categories.forEach { cat ->
+                                FilterChip(
+                                    selected = selectedCategory == cat,
+                                    onClick = { selectedCategory = cat },
+                                    label = { Text(cat, fontSize = 12.sp) }
+                                )
                             }
                         }
 
@@ -536,7 +524,7 @@ class MainActivity : ComponentActivity() {
                                                 showFeedback("Captured from clipboard")
                                                 app.adManager.recordSmartAction(
                                                     activity = this@MainActivity,
-                                                    smartToolsEnabled = showExtraFeatures
+                                                    isLightAdTier = isLightAdTier
                                                 )
                                             }
                                             ClipboardCaptureStatus.EMPTY -> showFeedback("Clipboard is empty")
@@ -554,44 +542,40 @@ class MainActivity : ComponentActivity() {
                                 },
                                 modifier = Modifier.testTag("paste_clipboard_button")
                             )
-                            if (showExtraFeatures) {
+                            AssistChip(
+                                onClick = { showPromptLibrary = true },
+                                label = { Text("Templates", fontSize = 12.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Bookmark,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("templates_button")
+                            )
+                            if (clips.isNotEmpty()) {
                                 AssistChip(
-                                    onClick = { showPromptLibrary = true },
-                                    label = { Text("Templates", fontSize = 12.sp) },
+                                    onClick = {
+                                        val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
+                                        viewModel.cleanUpDuplicatesAndOld(thirtyDaysAgo) { (dups, old) ->
+                                            showFeedback("Cleaned $dups duplicate(s) and $old old clip(s)")
+                                            app.adManager.recordSmartAction(
+                                                activity = this@MainActivity,
+                                                isLightAdTier = isLightAdTier
+                                            )
+                                        }
+                                    },
+                                    label = { Text("Clean Up", fontSize = 12.sp) },
                                     leadingIcon = {
                                         Icon(
-                                            imageVector = Icons.Default.Bookmark,
+                                            imageVector = Icons.Default.CleaningServices,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     },
-                                    modifier = Modifier.testTag("templates_button")
+                                    modifier = Modifier.testTag("cleanup_button")
                                 )
-                            }
-                            if (clips.isNotEmpty()) {
-                                if (showExtraFeatures) {
-                                    AssistChip(
-                                        onClick = {
-                                            val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
-                                            viewModel.cleanUpDuplicatesAndOld(thirtyDaysAgo) { (dups, old) ->
-                                                showFeedback("Cleaned $dups duplicate(s) and $old old clip(s)")
-                                                app.adManager.recordSmartAction(
-                                                    activity = this@MainActivity,
-                                                    smartToolsEnabled = showExtraFeatures
-                                                )
-                                            }
-                                        },
-                                        label = { Text("Clean Up", fontSize = 12.sp) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.CleaningServices,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("cleanup_button")
-                                    )
-                                }
                                 AssistChip(
                                     onClick = { showClearConfirm = true },
                                     label = { Text("Clear All", fontSize = 12.sp) },
@@ -620,9 +604,10 @@ class MainActivity : ComponentActivity() {
 
                         PinnedTopNativeAds(
                             adManager = app.adManager,
-                            smartToolsEnabled = showExtraFeatures,
+                            isLightAdTier = isLightAdTier,
                             isOnline = isOnline,
                             surfaceKey = "main",
+                            cycleSeed = topAdCycleSeed,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                         )
 
@@ -661,11 +646,12 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         } else {
-                            val feedRows = remember(displayClips, showExtraFeatures, isOnline) {
+                            val feedRows = remember(displayClips, isLightAdTier, isOnline, topAdCycleSeed) {
                                 SmartAdPolicy.buildFeedItems(
                                     clips = displayClips,
-                                    smartToolsEnabled = showExtraFeatures,
-                                    isOnline = isOnline
+                                    isLightAdTier = isLightAdTier,
+                                    isOnline = isOnline,
+                                    topCycleSeed = topAdCycleSeed
                                 )
                             }
                             LazyColumn(
@@ -691,22 +677,20 @@ class MainActivity : ComponentActivity() {
                                                 adManager = app.adManager,
                                                 slotIndex = row.slotIndex,
                                                 surfaceKey = "main",
-                                                smartToolsEnabled = showExtraFeatures,
+                                                isLightAdTier = isLightAdTier,
                                                 modifier = Modifier.animateItem()
                                             )
                                         }
                                         is ClipboardFeedRow.ClipRow -> {
                                             val clip = row.clip
-                                            val handleDelete = {
+                                            val handleDelete: () -> Unit = {
                                                 snackbarHostState.currentSnackbarData?.dismiss()
                                                 recentlyDeletedClip = clip
                                                 viewModel.deleteClip(clip.id)
-                                                if (!showExtraFeatures) {
-                                                    app.adManager.recordSmartAction(
-                                                        activity = this@MainActivity,
-                                                        smartToolsEnabled = false
-                                                    )
-                                                }
+                                                app.adManager.recordSmartAction(
+                                                    activity = this@MainActivity,
+                                                    isLightAdTier = isLightAdTier
+                                                )
                                             }
                                             SwipeToDeleteClipContainer(
                                                 modifier = Modifier.animateItem(),
@@ -722,13 +706,12 @@ class MainActivity : ComponentActivity() {
                                                         showFeedback("Copied to clipboard")
                                                         app.adManager.recordSmartAction(
                                                             activity = this@MainActivity,
-                                                            smartToolsEnabled = showExtraFeatures
+                                                            isLightAdTier = isLightAdTier
                                                         )
                                                     },
                                                     onTogglePin = { viewModel.togglePin(clip) },
                                                     onEdit = { clipToEdit = clip },
                                                     onShowQR = { qrTextToShow = clip.text },
-                                                    showExtraFeatures = showExtraFeatures,
                                                     onSmartAction = { action ->
                                                         val outcome = handleSmartAction(this@MainActivity, action, clip.text)
                                                         if (outcome.stats != null) {
@@ -736,7 +719,7 @@ class MainActivity : ComponentActivity() {
                                                         } else {
                                                             app.adManager.recordSmartAction(
                                                                 activity = this@MainActivity,
-                                                                smartToolsEnabled = showExtraFeatures
+                                                                isLightAdTier = isLightAdTier
                                                             )
                                                         }
                                                         showFeedback(outcome.message)
@@ -752,27 +735,29 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (qrTextToShow != null) {
+            val activeQrText = qrTextToShow
+            if (activeQrText != null) {
                 QRCodeDialog(
-                    text = qrTextToShow!!,
+                    text = activeQrText,
                     onDismiss = {
                         qrTextToShow = null
                         app.adManager.recordSmartAction(
                             activity = this@MainActivity,
-                            smartToolsEnabled = showExtraFeatures
+                            isLightAdTier = isLightAdTier
                         )
                     }
                 )
             }
 
-            if (statsToShow != null) {
+            val activeStats = statsToShow
+            if (activeStats != null) {
                 TextStatsDialog(
-                    stats = statsToShow!!,
+                    stats = activeStats,
                     onDismiss = {
                         statsToShow = null
                         app.adManager.recordSmartAction(
                             activity = this@MainActivity,
-                            smartToolsEnabled = showExtraFeatures
+                            isLightAdTier = isLightAdTier
                         )
                     }
                 )
@@ -783,7 +768,9 @@ class MainActivity : ComponentActivity() {
                     customTemplates = customTemplates,
                     onSaveCustomTemplate = { title, category, description, templateText ->
                         viewModel.saveCustomTemplate(title, category, description, templateText)
-                        showFeedback("Template saved & queued for sync")
+                        showFeedback(
+                            if (isLightAdTier) "Template saved & queued for sync" else "Template saved locally"
+                        )
                     },
                     onDeleteCustomTemplate = { id ->
                         viewModel.deleteCustomTemplate(id)
@@ -798,7 +785,7 @@ class MainActivity : ComponentActivity() {
                         showFeedback("Template copied to clipboard")
                         app.adManager.recordSmartAction(
                             activity = this@MainActivity,
-                            smartToolsEnabled = showExtraFeatures
+                            isLightAdTier = isLightAdTier
                         )
                     }
                 )
@@ -812,14 +799,14 @@ class MainActivity : ComponentActivity() {
                         showFeedback("Clip saved")
                         app.adManager.recordSmartAction(
                             activity = this@MainActivity,
-                            smartToolsEnabled = showExtraFeatures
+                            isLightAdTier = isLightAdTier
                         )
                     }
                 )
             }
 
-            if (clipToEdit != null) {
-                val targetClip = clipToEdit!!
+            val targetClip = clipToEdit
+            if (targetClip != null) {
                 EditClipDialog(
                     initialText = targetClip.text,
                     initialCategory = targetClip.category,
@@ -830,7 +817,7 @@ class MainActivity : ComponentActivity() {
                         }
                         app.adManager.recordSmartAction(
                             activity = this@MainActivity,
-                            smartToolsEnabled = showExtraFeatures
+                            isLightAdTier = isLightAdTier
                         )
                     }
                 )
@@ -843,22 +830,18 @@ class MainActivity : ComponentActivity() {
                     onClearUnpinned = {
                         viewModel.deleteAllUnpinned()
                         showFeedback("Cleared unpinned clips")
-                        if (!showExtraFeatures) {
-                            app.adManager.recordSmartAction(
-                                activity = this@MainActivity,
-                                smartToolsEnabled = false
-                            )
-                        }
+                        app.adManager.recordSmartAction(
+                            activity = this@MainActivity,
+                            isLightAdTier = isLightAdTier
+                        )
                     },
                     onClearAll = {
                         viewModel.deleteAllClips()
                         showFeedback("Cleared all clips")
-                        if (!showExtraFeatures) {
-                            app.adManager.recordSmartAction(
-                                activity = this@MainActivity,
-                                smartToolsEnabled = false
-                            )
-                        }
+                        app.adManager.recordSmartAction(
+                            activity = this@MainActivity,
+                            isLightAdTier = isLightAdTier
+                        )
                     }
                 )
             }
@@ -875,12 +858,13 @@ class MainActivity : ComponentActivity() {
                     },
                     onDismiss = {
                         showSettings = false
-                        if (!prefs.aiDataDonation.value) {
-                            app.adManager.recordSmartAction(
-                                activity = this@MainActivity,
-                                smartToolsEnabled = false
+                        app.adManager.recordSmartAction(
+                            activity = this@MainActivity,
+                            isLightAdTier = SmartAdPolicy.isLightAdTier(
+                                isSignedInWithGoogle = safeCurrentUser(this@MainActivity) != null,
+                                smartDataEnabled = prefs.aiDataDonation.value
                             )
-                        }
+                        )
                     }
                 )
             }
@@ -930,7 +914,7 @@ class MainActivity : ComponentActivity() {
             val app = application as ClipApplication
             lifecycleScope.launch(Dispatchers.IO) {
                 app.repository.insert(incomingText)
-                pendingFeedbackMessage.value = "Saved to Edge Board"
+                pendingFeedbackMessage.value = "Saved to SideLine Clip AI"
             }
         }
     }
@@ -1016,11 +1000,11 @@ class MainActivity : ComponentActivity() {
 
     private fun readClipboardDirect() {
         val app = application as ClipApplication
-        if (!app.prefsManager.aiDataDonation.value || !hasWindowFocus()) return
+        if (!hasWindowFocus()) return
         clipboardReadJob?.cancel()
         clipboardReadJob = lifecycleScope.launch(Dispatchers.Main) {
             delay(150)
-            if (!app.prefsManager.aiDataDonation.value || !hasWindowFocus()) return@launch
+            if (!hasWindowFocus()) return@launch
             withContext(Dispatchers.IO) {
                 captureSystemClipboardToRepository(this@MainActivity, app.repository)
             }

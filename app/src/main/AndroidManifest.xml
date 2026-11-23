@@ -62,7 +62,7 @@
             android:name=".OverlayService"
             android:foregroundServiceType="specialUse"
             android:exported="false">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Clipboard Edge Panel" />
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="SideLine Clip AI Floating Clipboard" />
         </service>
     </application>
 </manifest>
