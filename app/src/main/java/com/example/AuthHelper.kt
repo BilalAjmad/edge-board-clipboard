@@ -41,17 +41,23 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val AUTH_TAG = "Auth"
 private const val SILENT_SIGN_IN_TIMEOUT_MS = 4_000L
 
+@Suppress("DiscouragedApi")
 internal fun hasFirebaseConfig(context: Context): Boolean {
     return try {
-        context.getString(R.string.google_app_id).isNotBlank()
+        val appContext = context.applicationContext ?: context
+        val resId = appContext.resources.getIdentifier("google_app_id", "string", appContext.packageName)
+        resId != 0 && appContext.getString(resId).isNotBlank()
     } catch (_: Exception) {
         false
     }
 }
 
+@Suppress("DiscouragedApi")
 internal fun resolveWebClientId(context: Context): String {
     return try {
-        context.getString(R.string.default_web_client_id).trim()
+        val appContext = context.applicationContext ?: context
+        val resId = appContext.resources.getIdentifier("default_web_client_id", "string", appContext.packageName)
+        if (resId != 0) appContext.getString(resId).trim() else ""
     } catch (_: Exception) {
         ""
     }
