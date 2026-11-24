@@ -62,20 +62,39 @@ class FirebaseSyncManager(
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var authStateListener: FirebaseAuth.AuthStateListener? = null
+    private val instanceLock = Any()
 
-    private val db: FirebaseFirestore? by lazy {
-        try {
-            if (!ensureFirebaseInitialized(appContext)) return@lazy null
-            val databaseId = appContext.getString(R.string.firestore_database_id)
-            FirebaseFirestore.getInstance(databaseId)
-        } catch (e: Exception) {
-            Log.w(TAG, "Firestore instance unavailable: ${e.message}")
-            null
+    @Volatile
+    private var cachedFirestore: FirebaseFirestore? = null
+
+    @Volatile
+    private var cachedAuth: FirebaseAuth? = null
+
+    private fun getFirestoreOrNull(): FirebaseFirestore? {
+        cachedFirestore?.let { return it }
+        return synchronized(instanceLock) {
+            cachedFirestore?.let { return@synchronized it }
+            try {
+                if (!ensureFirebaseInitialized(appContext)) return@synchronized null
+                val databaseId = appContext.getString(R.string.firestore_database_id).trim()
+                if (databaseId.isEmpty()) return@synchronized null
+                FirebaseFirestore.getInstance(databaseId).also { cachedFirestore = it }
+            } catch (e: Exception) {
+                Log.w(TAG, "Firestore instance unavailable: ${e.message}")
+                null
+            }
         }
     }
 
-    private val auth: FirebaseAuth? by lazy {
-        safeFirebaseAuth(appContext)
+    private fun getAuthOrNull(): FirebaseAuth? {
+        cachedAuth?.let { return it }
+        return synchronized(instanceLock) {
+            cachedAuth?.let { return@synchronized it }
+            safeFirebaseAuth(appContext)?.also { resolved ->
+                cachedAuth = resolved
+                attachAuthListenerIfNeeded(resolved)
+            }
+        }
     }
 
     private val allowedCategories = setOf("Link", "Code", "Email", "Phone", "Snippet", "Text")
@@ -115,16 +134,21 @@ class FirebaseSyncManager(
     }
 
     private fun registerAuthListener() {
+        getAuthOrNull()
+    }
+
+    private fun attachAuthListenerIfNeeded(firebaseAuth: FirebaseAuth) {
+        if (authStateListener != null) return
         try {
-            val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-                if (firebaseAuth.currentUser != null) {
+            val listener = FirebaseAuth.AuthStateListener { stateAuth ->
+                if (stateAuth.currentUser != null) {
                     triggerSync()
                 } else {
                     _syncStatus.value = SyncStatus.Idle
                 }
             }
             authStateListener = listener
-            auth?.addAuthStateListener(listener)
+            firebaseAuth.addAuthStateListener(listener)
         } catch (e: Exception) {
             Log.w(TAG, "Could not register auth listener: ${e.message}")
         }
@@ -157,7 +181,7 @@ class FirebaseSyncManager(
 
     fun unregister() {
         try {
-            authStateListener?.let { auth?.removeAuthStateListener(it) }
+            authStateListener?.let { cachedAuth?.removeAuthStateListener(it) }
             authStateListener = null
         } catch (_: Exception) {
         }
@@ -215,7 +239,7 @@ class FirebaseSyncManager(
                 return@withContext Result.success(0)
             }
 
-            val currentUser = auth?.currentUser
+            val currentUser = getAuthOrNull()?.currentUser
             val uid = currentUser?.uid
             if (uid.isNullOrBlank()) {
                 _syncStatus.value = SyncStatus.AuthRequired(countPendingItems())
@@ -258,7 +282,7 @@ class FirebaseSyncManager(
                 return@withContext Result.failure(IllegalStateException("Offline: $cloudOpsTotal items queued."))
             }
 
-            val firestore = db
+            val firestore = getFirestoreOrNull()
             if (firestore == null) {
                 _syncStatus.value = SyncStatus.Error("Firestore unavailable", cloudOpsTotal)
                 return@withContext Result.failure(IllegalStateException("Firestore instance unavailable."))

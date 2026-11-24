@@ -203,13 +203,28 @@ fun onGoogleSignInClicked(
     }
 
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
+    val primaryRequest = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
+            val cred = try {
+                credentialManager.getCredential(activity, primaryRequest).credential
+            } catch (primaryError: GetCredentialCancellationException) {
+                throw primaryError
+            } catch (primaryError: GetCredentialException) {
+                Log.w(AUTH_TAG, "Primary Sign-In sheet failed (${primaryError.type}); trying GetGoogleIdOption fallback.")
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setAutoSelectEnabled(false)
+                    .setServerClientId(clientId)
+                    .build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                credentialManager.getCredential(activity, fallbackRequest).credential
+            }
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 val authResult = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()

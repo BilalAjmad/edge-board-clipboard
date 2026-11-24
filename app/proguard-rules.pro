@@ -21,6 +21,9 @@
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 
+# Keep WorkManager sync worker
+-keep class com.example.data.SyncWorker { *; }
+
 # Retain generics, annotations, source file & line numbers
 -keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
 -keepattributes SourceFile,LineNumberTable
