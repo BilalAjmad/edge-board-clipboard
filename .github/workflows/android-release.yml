@@ -182,25 +182,77 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          CLEAN_KS=$(printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]')
+          CLEAN_KS=$(printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | sed 's/^RELEASE_KEYSTORE_BASE64=//')
           if [ -n "$CLEAN_KS" ]; then
-            if [ -z "$RELEASE_KEYSTORE_PASSWORD" ] || [ -z "$RELEASE_KEY_ALIAS" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
-              echo "::error::RELEASE_KEYSTORE_BASE64 is set, but one of RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, or RELEASE_KEY_PASSWORD is missing in GitHub Secrets."
+            CLEAN_KS_PASS=$(printf '%s' "$RELEASE_KEYSTORE_PASSWORD" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^RELEASE_KEYSTORE_PASSWORD=//')
+            CLEAN_KEY_PASS=$(printf '%s' "$RELEASE_KEY_PASSWORD" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^RELEASE_KEY_PASSWORD=//')
+            CLEAN_ALIAS=$(printf '%s' "$RELEASE_KEY_ALIAS" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^RELEASE_KEY_ALIAS=//')
+
+            if [ -z "$CLEAN_KS_PASS" ]; then
+              echo "::error::RELEASE_KEYSTORE_BASE64 is set, but RELEASE_KEYSTORE_PASSWORD is missing in GitHub Secrets."
               exit 1
             fi
+            if [ -z "$CLEAN_KEY_PASS" ]; then
+              CLEAN_KEY_PASS="$CLEAN_KS_PASS"
+            fi
+
             printf '%s' "$CLEAN_KS" | base64 -d > release-keystore.jks
+
+            KEYSTORE_ENTRIES=""
+            if ! KEYSTORE_ENTRIES=$(keytool -J-Duser.language=en -J-Duser.country=US -list -keystore release-keystore.jks -storepass "$CLEAN_KS_PASS" 2>/dev/null); then
+              UNQUOTED_KS_PASS=$(printf '%s' "$CLEAN_KS_PASS" | sed -e 's/^["'\'']//' -e 's/["'\'']$//')
+              if [ -n "$UNQUOTED_KS_PASS" ] && [ "$UNQUOTED_KS_PASS" != "$CLEAN_KS_PASS" ] && \
+                 KEYSTORE_ENTRIES=$(keytool -J-Duser.language=en -J-Duser.country=US -list -keystore release-keystore.jks -storepass "$UNQUOTED_KS_PASS" 2>/dev/null); then
+                CLEAN_KS_PASS="$UNQUOTED_KS_PASS"
+              else
+                KEYSTORE_ENTRIES=""
+              fi
+            fi
+            if [ -z "$KEYSTORE_ENTRIES" ]; then
+              echo "::error::Could not open release-keystore.jks. Verify RELEASE_KEYSTORE_BASE64 and RELEASE_KEYSTORE_PASSWORD match your .jks file."
+              rm -f release-keystore.jks
+              exit 1
+            fi
+
+            PRIVATE_ALIASES=$(printf '%s\n' "$KEYSTORE_ENTRIES" | awk -F',' '/PrivateKeyEntry/{gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1}')
+            EFFECTIVE_ALIAS=""
+            if [ -n "$CLEAN_ALIAS" ]; then
+              EFFECTIVE_ALIAS=$(printf '%s\n' "$PRIVATE_ALIASES" | grep -Fxi -- "$CLEAN_ALIAS" | head -n 1 || true)
+            fi
+            if [ -z "$EFFECTIVE_ALIAS" ]; then
+              EFFECTIVE_ALIAS=$(printf '%s\n' "$PRIVATE_ALIASES" | head -n 1 || true)
+              if [ -n "$EFFECTIVE_ALIAS" ]; then
+                echo "::notice::RELEASE_KEY_ALIAS did not match exactly; automatically using the PrivateKeyEntry alias present in release-keystore.jks."
+              fi
+            fi
+
+            if [ -z "$EFFECTIVE_ALIAS" ]; then
+              echo "::error::No PrivateKeyEntry found inside release-keystore.jks."
+              rm -f release-keystore.jks
+              exit 1
+            fi
+
             SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
             BUILD_TOOLS_DIR=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
 
             zip -d app/build/outputs/bundle/release/app-release.aab \
               'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' >/dev/null 2>&1 || true
 
-            jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+            EFFECTIVE_KEY_PASS="$CLEAN_KEY_PASS"
+            if ! jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
               -keystore release-keystore.jks \
-              -storepass "$RELEASE_KEYSTORE_PASSWORD" \
-              -keypass "$RELEASE_KEY_PASSWORD" \
+              -storepass "$CLEAN_KS_PASS" \
+              -keypass "$EFFECTIVE_KEY_PASS" \
               app/build/outputs/bundle/release/app-release.aab \
-              "$RELEASE_KEY_ALIAS"
+              "$EFFECTIVE_ALIAS" >/dev/null 2>&1; then
+              EFFECTIVE_KEY_PASS="$CLEAN_KS_PASS"
+              jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+                -keystore release-keystore.jks \
+                -storepass "$CLEAN_KS_PASS" \
+                -keypass "$EFFECTIVE_KEY_PASS" \
+                app/build/outputs/bundle/release/app-release.aab \
+                "$EFFECTIVE_ALIAS"
+            fi
             jarsigner -verify app/build/outputs/bundle/release/app-release.aab >/dev/null
 
             "$BUILD_TOOLS_DIR/zipalign" -f -p 4 \
@@ -208,9 +260,9 @@ jobs:
               app/build/outputs/apk/release/app-release-aligned.apk
             "$BUILD_TOOLS_DIR/apksigner" sign \
               --ks release-keystore.jks \
-              --ks-pass "pass:$RELEASE_KEYSTORE_PASSWORD" \
-              --ks-key-alias "$RELEASE_KEY_ALIAS" \
-              --key-pass "pass:$RELEASE_KEY_PASSWORD" \
+              --ks-pass "pass:$CLEAN_KS_PASS" \
+              --ks-key-alias "$EFFECTIVE_ALIAS" \
+              --key-pass "pass:$EFFECTIVE_KEY_PASS" \
               --out app/build/outputs/apk/release/app-release.apk \
               app/build/outputs/apk/release/app-release-aligned.apk
             "$BUILD_TOOLS_DIR/apksigner" verify app/build/outputs/apk/release/app-release.apk
