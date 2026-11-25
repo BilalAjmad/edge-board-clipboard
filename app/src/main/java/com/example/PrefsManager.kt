@@ -34,14 +34,13 @@ class PrefsManager(context: Context) {
     private val _handleYOffset = MutableStateFlow(prefs.getInt("handle_y", 0))
     val handleYOffset: StateFlow<Int> = _handleYOffset.asStateFlow()
 
-    private val _aiDataDonation = MutableStateFlow(prefs.getBoolean("ai_data_donation", true))
-    val aiDataDonation: StateFlow<Boolean> = _aiDataDonation.asStateFlow()
-
     private val _themeMode = MutableStateFlow(AppThemeMode.fromKey(prefs.getString("theme_mode", AppThemeMode.LIGHT.storageKey)))
     val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
 
-    private val _guestModeAccepted = MutableStateFlow(prefs.getBoolean("guest_mode_accepted", false))
-    val guestModeAccepted: StateFlow<Boolean> = _guestModeAccepted.asStateFlow()
+    private val _hasContinued = MutableStateFlow(
+        prefs.getBoolean("onboarding_accepted", prefs.getBoolean("guest_mode_accepted", false))
+    )
+    val hasContinued: StateFlow<Boolean> = _hasContinued.asStateFlow()
 
     fun setHandleWidth(width: Int) {
         prefs.edit { putInt("handle_width", width) }
@@ -63,27 +62,17 @@ class PrefsManager(context: Context) {
         _handleYOffset.value = y
     }
 
-    fun setAiDataDonation(enabled: Boolean) {
-        prefs.edit { putBoolean("ai_data_donation", enabled) }
-        _aiDataDonation.value = enabled
-    }
-
     fun setThemeMode(mode: AppThemeMode) {
         prefs.edit { putString("theme_mode", mode.storageKey) }
         _themeMode.value = mode
     }
 
-    fun setGuestModeAccepted(accepted: Boolean) {
-        prefs.edit { putBoolean("guest_mode_accepted", accepted) }
-        _guestModeAccepted.value = accepted
-    }
-
-    fun getLastSyncedUid(): String? = prefs.getString("last_synced_uid", null)
-
-    fun setLastSyncedUid(uid: String?) {
+    fun setHasContinued(accepted: Boolean) {
         prefs.edit {
-            if (uid == null) remove("last_synced_uid") else putString("last_synced_uid", uid)
+            putBoolean("onboarding_accepted", accepted)
+            remove("guest_mode_accepted")
         }
+        _hasContinued.value = accepted
     }
 
     fun cycleThemeMode(): AppThemeMode {

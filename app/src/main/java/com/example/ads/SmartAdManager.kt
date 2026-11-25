@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.ClipItem
 import com.google.ads.mediation.admob.AdMobAdapter
@@ -83,7 +84,7 @@ object SmartAdPolicy {
     const val GOOGLE_SMART_INLINE_INTERVAL = 4
     const val GOOGLE_SMART_MAX_INLINE_ADS = 8
 
-    // Tier 2: Continue as Guest OR Google user with Smart Mode OFF ("Only ads" — 30s interstitial cooldown, 1 always / more often 2 top, every 3rd clip)
+    // On-device local mode ("Only ads" — 30s interstitial cooldown, 1 always / more often 2 top, every 3rd clip)
     const val GUEST_ACTIONS_PER_AD = 1
     const val GUEST_COOLDOWN_MILLIS = 30_000L
     const val GUEST_INLINE_INTERVAL = 3
@@ -210,8 +211,10 @@ class SmartAdManager(context: Context) {
     @Volatile
     private var pendingHostInterstitial: InterstitialAd? = null
 
+    private data class CachedNativeEntry(val ad: NativeAd, val loadedAtMillis: Long)
+
     private val nativeAdLock = Any()
-    private val nativeAdPool = LinkedHashMap<String, NativeAd>(8, 0.75f, true)
+    private val nativeAdPool = LinkedHashMap<String, CachedNativeEntry>(8, 0.75f, true)
 
     init {
         registerConnectivityMonitor()
@@ -221,21 +224,35 @@ class SmartAdManager(context: Context) {
         topAdCycleCounter++
     }
 
-    fun getCachedNativeAd(cacheKey: String): NativeAd? = synchronized(nativeAdLock) {
-        nativeAdPool[cacheKey]
+    fun getCachedNativeAd(cacheKey: String): NativeAd? {
+        var expired: NativeAd? = null
+        val valid = synchronized(nativeAdLock) {
+            val entry = nativeAdPool[cacheKey] ?: return null
+            if (System.currentTimeMillis() - entry.loadedAtMillis >= NATIVE_AD_TTL_MILLIS) {
+                nativeAdPool.remove(cacheKey)
+                expired = entry.ad
+                null
+            } else {
+                entry.ad
+            }
+        }
+        if (expired != null) {
+            mainScope.launch { runCatching { expired?.destroy() } }
+        }
+        return valid
     }
 
     fun cacheNativeAd(cacheKey: String, ad: NativeAd) {
         var evicted: NativeAd? = null
         synchronized(nativeAdLock) {
-            val previous = nativeAdPool.put(cacheKey, ad)
+            val previous = nativeAdPool.put(cacheKey, CachedNativeEntry(ad, System.currentTimeMillis()))?.ad
             if (previous != null && previous !== ad) {
                 evicted = previous
             }
             if (nativeAdPool.size > MAX_CACHED_NATIVE_ADS) {
                 val eldestKey = nativeAdPool.keys.firstOrNull()
                 if (eldestKey != null && eldestKey != cacheKey) {
-                    evicted = nativeAdPool.remove(eldestKey)
+                    evicted = nativeAdPool.remove(eldestKey)?.ad
                 }
             }
         }
@@ -253,6 +270,7 @@ class SmartAdManager(context: Context) {
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     _isOnlineFlow.value = true
+                    preloadRetryAttempt = 0
                     initializeInBackground(lastLightAdTier)
                     preloadIfNeeded(lastLightAdTier)
                 }
@@ -337,6 +355,7 @@ class SmartAdManager(context: Context) {
                         override fun onAdFailedToLoad(error: LoadAdError) {
                             isLoadingAd = false
                             interstitialAd = null
+                            Log.w(TAG, "Interstitial failed to load (code=${error.code}): ${error.message}")
                             schedulePreloadRetry()
                         }
                     }
@@ -349,8 +368,12 @@ class SmartAdManager(context: Context) {
     }
 
     private fun schedulePreloadRetry() {
-        if (preloadRetryAttempt >= 2 || !isNetworkAvailable()) return
-        val delayMs = if (preloadRetryAttempt == 0) 15_000L else 45_000L
+        if (preloadRetryAttempt >= 3 || !isNetworkAvailable()) return
+        val delayMs = when (preloadRetryAttempt) {
+            0 -> 10_000L
+            1 -> 25_000L
+            else -> 60_000L
+        }
         preloadRetryAttempt++
         retryJob?.cancel()
         retryJob = ioScope.launch {
@@ -404,12 +427,12 @@ class SmartAdManager(context: Context) {
                 putLong(KEY_LAST_SHOWN_AT, now)
                 putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, false)
             }
-            onCloseOverlay?.invoke()
             return try {
                 val hostIntent = Intent(context, AdHostActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 }
                 context.startActivity(hostIntent)
+                onCloseOverlay?.invoke()
                 true
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to launch AdHostActivity: ${e.message}")
@@ -586,6 +609,7 @@ class SmartAdManager(context: Context) {
     companion object {
         private const val TAG = "SmartAdManager"
         private const val MAX_CACHED_NATIVE_ADS = 36
+        private const val NATIVE_AD_TTL_MILLIS = 50L * 60_000L
         private const val KEY_ACTION_COUNT = "actions_since_last_ad"
         private const val KEY_LAST_SHOWN_AT = "last_ad_shown_at"
         private const val KEY_PENDING_AUTO_INTERSTITIAL = "pending_auto_interstitial"
@@ -641,7 +665,8 @@ fun NativeClipAdCard(
     isLightAdTier: Boolean = true,
     onAdOpened: () -> Unit = {}
 ) {
-    val canTryRealAd = "robolectric" != Build.FINGERPRINT && adManager.isNetworkAvailable()
+    val isOnline by adManager.isOnlineFlow.collectAsStateWithLifecycle()
+    val canTryRealAd = "robolectric" != Build.FINGERPRINT && (isOnline || adManager.isNetworkAvailable())
     if (!canTryRealAd) return
 
     val nativeUnitId = remember {
@@ -650,11 +675,18 @@ fun NativeClipAdCard(
         } catch (_: Exception) {
             ""
         }
-        SmartAdPolicy.resolveNativeUnitId(configuredId)
+        SmartAdPolicy.resolveNativeUnitId(configuredId).also { resolved ->
+            if (resolved.isBlank()) {
+                Log.w("NativeClipAdCard", "ADMOB_NATIVE_ID secret is not configured; native ad skipped.")
+            }
+        }
     }
     if (nativeUnitId.isBlank()) return
 
     val context = LocalContext.current
+    val loaderContext = remember(context) {
+        if (context is Activity) context else context.applicationContext
+    }
     val cacheKey = remember(surfaceKey, slotIndex) { "${surfaceKey}_$slotIndex" }
     var loadedNativeAd by remember(cacheKey) { mutableStateOf(adManager.getCachedNativeAd(cacheKey)) }
     var loadAttempt by remember(cacheKey) { mutableIntStateOf(0) }
@@ -663,15 +695,26 @@ fun NativeClipAdCard(
         if (!canTryRealAd || nativeUnitId.isBlank() || loadedNativeAd != null) return@LaunchedEffect
         adManager.initializeInBackground(isLightAdTier)
         try {
-            val adLoader = AdLoader.Builder(context, nativeUnitId)
+            if (loadAttempt > 0) {
+                val backoffMs = when (loadAttempt) {
+                    1 -> 4_000L
+                    2 -> 10_000L
+                    else -> 25_000L
+                }
+                delay(backoffMs)
+            }
+            val adLoader = AdLoader.Builder(loaderContext, nativeUnitId)
                 .forNativeAd { ad ->
                     adManager.cacheNativeAd(cacheKey, ad)
                     loadedNativeAd = ad
                 }
                 .withAdListener(object : AdListener() {
                     override fun onAdFailedToLoad(error: LoadAdError) {
-                        Log.d("NativeClipAdCard", "Native ad $cacheKey no-fill: ${error.message}")
-                        if (loadAttempt < 1) {
+                        Log.w(
+                            "NativeClipAdCard",
+                            "Native ad $cacheKey failed to load (code=${error.code}): ${error.message}"
+                        )
+                        if (loadAttempt < 3) {
                             loadAttempt++
                         }
                     }
@@ -686,9 +729,6 @@ fun NativeClipAdCard(
                         .build()
                 )
                 .build()
-            if (loadAttempt > 0) {
-                delay(5000)
-            }
             adLoader.loadAd(SmartAdPolicy.buildPrivacyAwareAdRequest(isLightAdTier))
         } catch (e: Exception) {
             Log.w("NativeClipAdCard", "Native ad load skipped: ${e.message}")

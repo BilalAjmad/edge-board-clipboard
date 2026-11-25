@@ -43,7 +43,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -87,7 +86,6 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxDefaults
 import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -117,18 +115,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ads.ClipboardFeedRow
 import com.example.ads.NativeClipAdCard
 import com.example.ads.PinnedTopNativeAds
 import com.example.ads.SmartAdPolicy
 import com.example.data.ClipItem
-import com.example.data.FirebaseSyncManager
-import com.example.data.SyncStatus
 import com.example.ui.AddSnippetDialog
 import com.example.ui.ConfirmClearDialog
 import com.example.ui.EditClipDialog
+import com.example.ui.PrivacyPolicyDialog
 import com.example.ui.PromptTemplatesDialog
 import com.example.ui.QRCodeDialog
 import com.example.ui.TextStatsDialog
@@ -149,18 +145,10 @@ fun ClipboardPanel(
     val context = LocalContext.current
     val app = context.applicationContext as ClipApplication
     val prefs = app.prefsManager
-    val syncManager = app.syncManager
-
-    val currentUser by remember { safeAuthStateFlow(context) }
-        .collectAsStateWithLifecycle(initialValue = safeCurrentUser(context))
 
     val clips by viewModel.allClips.collectAsStateWithLifecycle()
     val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
-    val smartDataEnabled by prefs.aiDataDonation.collectAsStateWithLifecycle()
-    val isLightAdTier = SmartAdPolicy.isLightAdTier(
-        isSignedInWithGoogle = currentUser != null,
-        smartDataEnabled = smartDataEnabled
-    )
+    val isLightAdTier = false
     val topAdCycleSeed = remember { app.adManager.nextTopAdCycle() }
     val isOnline by app.adManager.isOnlineFlow.collectAsStateWithLifecycle()
     val panelScope = rememberCoroutineScope()
@@ -192,13 +180,7 @@ fun ClipboardPanel(
         }
     }
 
-    LaunchedEffect(currentUser) {
-        if (currentUser != null && !prefs.aiDataDonation.value) {
-            prefs.setAiDataDonation(true)
-        }
-    }
-
-    LaunchedEffect(isLightAdTier) {
+    LaunchedEffect(Unit) {
         app.adManager.initializeInBackground(isLightAdTier)
     }
 
@@ -226,21 +208,12 @@ fun ClipboardPanel(
                 BackHandler { showSettings = false }
                 SettingsPanel(
                     prefs = prefs,
-                    syncManager = syncManager,
                     onFeedback = { feedbackMessage = it },
-                    onSignedOut = {
-                        showSettings = false
-                        onCloseImmediate()
-                        context.stopService(Intent(context, OverlayService::class.java))
-                    },
                     onDismiss = {
                         showSettings = false
                         app.adManager.recordOverlayAction(
                             context = context,
-                            isLightAdTier = SmartAdPolicy.isLightAdTier(
-                                isSignedInWithGoogle = safeCurrentUser(context) != null,
-                                smartDataEnabled = prefs.aiDataDonation.value
-                            ),
+                            isLightAdTier = false,
                             onCloseOverlay = onCloseImmediate
                         )
                     }
@@ -694,11 +667,7 @@ fun ClipboardPanel(
                 customTemplates = customTemplates,
                 onSaveCustomTemplate = { title, category, description, templateText ->
                     viewModel.saveCustomTemplate(title, category, description, templateText)
-                    feedbackMessage = if (isLightAdTier) {
-                        "Template saved & queued for cloud sync"
-                    } else {
-                        "Template saved locally"
-                    }
+                    feedbackMessage = "Template saved"
                 },
                 onDeleteCustomTemplate = { id ->
                     viewModel.deleteCustomTemplate(id)
@@ -1365,31 +1334,14 @@ fun CategoryBadge(category: String) {
 @Composable
 fun SettingsPanel(
     prefs: PrefsManager,
-    syncManager: FirebaseSyncManager,
     onFeedback: (String) -> Unit = {},
-    onSignedOut: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
     val width by prefs.handleWidth.collectAsStateWithLifecycle()
     val heightPct by prefs.handleHeightPercent.collectAsStateWithLifecycle()
     val colorStr by prefs.handleColor.collectAsStateWithLifecycle()
     val themeMode by prefs.themeMode.collectAsStateWithLifecycle()
-    val syncStatus by syncManager.syncStatus.collectAsStateWithLifecycle()
-    val currentUser by remember { safeAuthStateFlow(context) }
-        .collectAsStateWithLifecycle(initialValue = safeCurrentUser(context))
-    val app = context.applicationContext as ClipApplication
-
-    var isSigningOut by remember { mutableStateOf(false) }
-
-    LaunchedEffect(currentUser) {
-        if (currentUser != null && !prefs.aiDataDonation.value) {
-            prefs.setAiDataDonation(true)
-        }
-    }
+    var showPrivacyPolicy by remember { mutableStateOf(false) }
 
     val colors = listOf(
         "#10B981", "#3B5BDB", "#0CA678", "#D97706", "#2196F3",
@@ -1506,127 +1458,6 @@ fun SettingsPanel(
                 }
             }
 
-            if (currentUser != null) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Account & Local Storage",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = "Google Verified",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = currentUser?.email ?: currentUser?.displayName.orEmpty(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.testTag("settings_account_status")
-                        )
-                        if (!currentUser?.displayName.isNullOrBlank() &&
-                            !currentUser?.email.isNullOrBlank() &&
-                            currentUser?.displayName != currentUser?.email
-                        ) {
-                            Text(
-                                text = currentUser?.displayName.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        val syncSummary = when (val status = syncStatus) {
-                            is SyncStatus.Syncing -> "Syncing ${status.pendingCount} pending item(s)..."
-                            is SyncStatus.Synced -> "Cloud sync & data collection active • Some ads. All features unlocked."
-                            is SyncStatus.Offline -> "Offline (${status.pendingCount} queued) • Will sync automatically when online."
-                            is SyncStatus.Error -> "Sync issue: ${status.message}"
-                            is SyncStatus.AuthRequired -> "Authentication required to sync (${status.pendingCount} queued)."
-                            SyncStatus.Idle -> "Signed in with Google • Cloud sync & data collection active • Some ads."
-                        }
-                        Text(
-                            text = syncSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    onFeedback("Syncing with Google cloud...")
-                                    val result = syncManager.syncPendingData()
-                                    if (result.isSuccess) {
-                                        val count = result.getOrDefault(0)
-                                        onFeedback(
-                                            if (count > 0) "Synced $count item(s) with Google cloud"
-                                            else "Everything is up to date"
-                                        )
-                                    } else {
-                                        onFeedback(result.exceptionOrNull()?.localizedMessage ?: "Cloud sync queued")
-                                    }
-                                }
-                            },
-                            enabled = syncStatus !is SyncStatus.Syncing && !isSigningOut,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("settings_sync_now_button"),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(
-                                text = if (syncStatus is SyncStatus.Syncing) "Syncing..." else "Sync Now",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                isSigningOut = true
-                                signOut(
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onSignOutComplete = {
-                                        isSigningOut = false
-                                        onSignedOut()
-                                    }
-                                )
-                            },
-                            enabled = !isSigningOut,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("sign_out_button"),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isSigningOut) "Signing out..." else "Sign Out", fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(18.dp),
@@ -1724,41 +1555,42 @@ fun SettingsPanel(
                 }
             }
 
-            if (currentUser != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(16.dp)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.testTag("settings_about_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
+                    Text(
+                        text = stringResource(R.string.settings_about_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${stringResource(R.string.app_name)} • v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_privacy_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = { showPrivacyPolicy = true },
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(48.dp)
+                            .testTag("privacy_policy_button")
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = "Smart Mode (Cloud Sync & Data Collection)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "ON: Strict cloud sync & data collection active • Some ads. All tools unlocked.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
-                            )
-                        }
-                        Switch(
-                            checked = true,
-                            onCheckedChange = {
-                                prefs.setAiDataDonation(true)
-                                app.adManager.initializeInBackground(true)
-                                syncManager.triggerSync()
-                                onFeedback("Data collection stays active in Google Sign-In. Sign out for Guest Mode (zero collection).")
-                            },
-                            modifier = Modifier.testTag("smart_tools_switch")
+                        Text(
+                            text = stringResource(R.string.read_privacy_policy),
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -1777,6 +1609,10 @@ fun SettingsPanel(
         ) {
             Text("Done", fontWeight = FontWeight.SemiBold)
         }
+        }
+
+        if (showPrivacyPolicy) {
+            PrivacyPolicyDialog(onDismiss = { showPrivacyPolicy = false })
         }
     }
 }

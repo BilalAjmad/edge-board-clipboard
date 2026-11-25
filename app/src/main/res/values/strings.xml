@@ -5,12 +5,13 @@
     <string name="notification_text">AI side-line clipboard &amp; prompt bar active. Tap to open.</string>
     <string name="sign_in_title">Welcome to SideLine Clip AI</string>
     <string name="sign_in_subtitle">Floating side-line clipboard &amp; prompt bar built strictly for ChatGPT, Claude &amp; Gemini power users.</string>
-    <string name="continue_with_google">Continue with Google</string>
-    <string name="google_choice_disclosure">Data collection + some ads</string>
-    <string name="continue_as_guest">Continue as Guest</string>
-    <string name="guest_choice_disclosure">Only some ads</string>
+    <string name="continue_button">Continue</string>
     <string name="error_overlay_permission">Overlay permission is required to show the floating edge handle.</string>
     <string name="clip_deleted">Clip deleted</string>
     <string name="undo_action">UNDO</string>
     <string name="swipe_delete_label">Delete</string>
+    <string name="settings_about_title">About &amp; Privacy</string>
+    <string name="settings_privacy_summary">All clipboard items and custom prompt templates are stored locally on your device. Non-personalized Google AdMob ads keep every tool unlocked for free.</string>
+    <string name="privacy_policy_title">Privacy Policy</string>
+    <string name="read_privacy_policy">Read Full Privacy Policy</string>
 </resources>

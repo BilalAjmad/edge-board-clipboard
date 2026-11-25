@@ -51,8 +51,7 @@ class ExampleRobolectricTest {
             .build()
         repository = ClipRepository(
             clipDao = db.clipDao(),
-            templateDao = db.promptTemplateDao(),
-            syncManager = null
+            templateDao = db.promptTemplateDao()
         )
     }
 
@@ -84,9 +83,9 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun readAppNameAndDatabaseIdFromResources() {
+    fun readAppNameAndContinueLabelFromResources() {
         assertEquals("SideLine Clip AI", context.getString(R.string.app_name))
-        assertTrue(context.getString(R.string.firestore_database_id).isNotBlank())
+        assertEquals("Continue", context.getString(R.string.continue_button))
     }
 
     @Test
@@ -505,7 +504,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun guestMode_hidesAccountAndSmartModeSettings_whileAllFeaturesRemainUnlocked() {
+    fun localOnlySettings_hasNoAccountOrCloudSync_whileAllFeaturesRemainUnlocked() {
         val app = context.applicationContext as ClipApplication
         val sampleText = "Test clip for all unlocked features ${System.currentTimeMillis()}"
         try {
@@ -517,8 +516,6 @@ class ExampleRobolectricTest {
                 app.repository.allClips.first().first { it.text == sampleText }.id
             }
 
-            // Guest Mode (currentUser == null): all core features unlocked, cloud sync & Smart tier strictly OFF
-            assertFalse(com.example.ads.SmartAdPolicy.isLightAdTier(isSignedInWithGoogle = false, smartDataEnabled = app.prefsManager.aiDataDonation.value))
             composeTestRule.onNodeWithTag("dashboard_search_input").assertIsDisplayed()
             composeTestRule.onNodeWithTag("templates_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("cleanup_button").assertIsDisplayed()
@@ -526,7 +523,6 @@ class ExampleRobolectricTest {
             composeTestRule.onNodeWithTag("paste_clipboard_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("pin_clip_button_$clipId").assertIsDisplayed()
 
-            // Guest Settings shows Theme & Floating Edge Handle ONLY — strictly hides Account & Local Storage and Smart Mode
             composeTestRule.onNodeWithTag("settings_button").performClick()
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("Appearance Theme").assertIsDisplayed()
@@ -535,12 +531,10 @@ class ExampleRobolectricTest {
             composeTestRule.onNodeWithTag("smart_tools_switch").assertDoesNotExist()
             composeTestRule.onNodeWithTag("cloud_backup_switch").assertDoesNotExist()
             composeTestRule.onNodeWithTag("settings_sync_now_button").assertDoesNotExist()
-            composeTestRule.onNodeWithTag("settings_restore_button").assertDoesNotExist()
-            composeTestRule.onNodeWithTag("delete_account_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("sign_out_button").assertDoesNotExist()
 
             composeTestRule.onNodeWithTag("settings_done_button").performClick()
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("smart_mode_off_banner").assertDoesNotExist()
             composeTestRule.onNodeWithTag("dashboard_search_input").assertIsDisplayed()
             composeTestRule.onNodeWithTag("templates_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("cleanup_button").assertIsDisplayed()
@@ -548,7 +542,6 @@ class ExampleRobolectricTest {
             composeTestRule.onNodeWithTag("paste_clipboard_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("pin_clip_button_$clipId").assertIsDisplayed()
         } finally {
-            app.prefsManager.setAiDataDonation(true)
             runBlocking {
                 app.repository.clearAllLocalData()
             }
@@ -582,63 +575,52 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun guestModePreference_persistsAcrossReads() {
+    fun continuePreference_persistsAcrossReads() {
         val prefs = (context.applicationContext as ClipApplication).prefsManager
         try {
-            assertFalse(prefs.guestModeAccepted.value)
-            prefs.setGuestModeAccepted(true)
-            assertTrue(prefs.guestModeAccepted.value)
+            assertFalse(prefs.hasContinued.value)
+            prefs.setHasContinued(true)
+            assertTrue(prefs.hasContinued.value)
 
             val freshPrefs = PrefsManager(context)
-            assertTrue(freshPrefs.guestModeAccepted.value)
+            assertTrue(freshPrefs.hasContinued.value)
         } finally {
-            prefs.setGuestModeAccepted(false)
+            prefs.setHasContinued(false)
         }
     }
 
     @Test
-    fun accountSwitchReset_andGuestZeroCollectionSyncIsolation_workCorrectly() = runBlocking {
-        val prefs = (context.applicationContext as ClipApplication).prefsManager
-        val originalUid = prefs.getLastSyncedUid()
-        try {
-            repository.insert("Synced clip 1")
-            val clip = repository.allClips.first().first { it.text == "Synced clip 1" }
-            db.clipDao().markAsSynced(listOf(clip.id))
-            assertEquals(0, db.clipDao().getUnsyncedClips().size)
-            assertEquals(1, db.clipDao().getActiveClipCountSync())
+    fun localRoomDatabase_countsAndCleanupIsolation_workCorrectly() = runBlocking {
+        repository.insert("Local clip 1")
+        val clip = repository.allClips.first().first { it.text == "Local clip 1" }
+        assertEquals(1, db.clipDao().getActiveClipCountSync())
 
-            repository.saveCustomTemplate("Tpl 1", "Notes", "Desc", "Hello {name}")
-            val tpl = repository.allTemplates?.first()?.first()!!
-            db.promptTemplateDao().markTemplatesSynced(listOf(tpl.id))
-            assertEquals(0, db.promptTemplateDao().getUnsyncedTemplates().size)
-            assertEquals(1, db.promptTemplateDao().getActiveTemplateCountSync())
+        repository.saveCustomTemplate("Tpl 1", "Notes", "Desc", "Hello {name}")
+        val tpl = repository.allTemplates?.first()?.first()!!
+        assertEquals("Tpl 1", tpl.title)
+        assertEquals(1, db.promptTemplateDao().getActiveTemplateCountSync())
 
-            // Switching accounts resets sync markers so new Google user gets full upload
-            db.clipDao().markAllUnsyncedForAccountSwitch()
-            db.promptTemplateDao().markAllTemplatesUnsyncedForAccountSwitch()
-            assertEquals(1, db.clipDao().getUnsyncedClips().size)
-            assertEquals(1, db.promptTemplateDao().getUnsyncedTemplates().size)
+        repository.deleteById(clip.id)
+        assertEquals(0, db.clipDao().getActiveClipCountSync())
+        repository.clearAllLocalData()
+        assertEquals(0, db.promptTemplateDao().getActiveTemplateCountSync())
+    }
 
-            prefs.setLastSyncedUid("uid_alpha")
-            assertEquals("uid_alpha", prefs.getLastSyncedUid())
-            prefs.setLastSyncedUid(null)
-            assertEquals(null, prefs.getLastSyncedUid())
+    @Test
+    fun settingsAboutAndPrivacy_opensAndClosesPrivacyPolicyDialog() {
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_button").performClick()
+        composeTestRule.waitForIdle()
 
-            // Guest sync manager enforces zero collection & remains Idle
-            val guestSync = com.example.data.FirebaseSyncManager(
-                context = context,
-                clipDao = db.clipDao(),
-                templateDao = db.promptTemplateDao(),
-                isCloudBackupEnabled = { false },
-                prefsManager = prefs
-            )
-            val guestSyncResult = guestSync.syncPendingData()
-            assertTrue(guestSyncResult.isSuccess)
-            assertEquals(0, guestSyncResult.getOrNull())
-            assertEquals(com.example.data.SyncStatus.Idle, guestSync.syncStatus.value)
-            guestSync.unregister()
-        } finally {
-            prefs.setLastSyncedUid(originalUid)
-        }
+        composeTestRule.onNodeWithTag("settings_about_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("privacy_policy_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("privacy_policy_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("privacy_policy_close_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("privacy_policy_dialog").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_done_button").assertIsDisplayed().performClick()
     }
 }

@@ -24,20 +24,18 @@ class AuthScreenRobolectricTest {
     val composeTestRule = createComposeRule()
 
     @Test
-    fun authScreen_displaysGoogleAndGuestDisclosures_andPersistsGuestModeSelection() {
+    fun welcomeScreen_displaysSingleContinueButton_andPersistsOnboarding() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = (context.applicationContext as ClipApplication).prefsManager
-        prefs.setGuestModeAccepted(false)
+        prefs.setHasContinued(false)
 
-        var guestChosen = false
+        var continued = false
         composeTestRule.setContent {
             MyApplicationTheme(themeMode = AppThemeMode.LIGHT) {
                 AuthScreen(
-                    skipAutoSignIn = true,
-                    onAuthSuccess = {},
-                    onContinueGuest = {
-                        prefs.setGuestModeAccepted(true)
-                        guestChosen = true
+                    onContinue = {
+                        prefs.setHasContinued(true)
+                        continued = true
                     }
                 )
             }
@@ -45,17 +43,16 @@ class AuthScreenRobolectricTest {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("SideLine Clip AI").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("google_sign_in_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("google_choice_disclosure").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Data collection + some ads").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("continue_guest_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("guest_choice_disclosure").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Only some ads").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("continue_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Continue").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("google_sign_in_button").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Continue with Google").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Continue as Guest").assertDoesNotExist()
 
-        composeTestRule.onNodeWithTag("continue_guest_button").performClick()
+        composeTestRule.onNodeWithTag("continue_button").performClick()
         composeTestRule.waitForIdle()
-        assertTrue(guestChosen)
-        assertTrue(prefs.guestModeAccepted.value)
-        prefs.setGuestModeAccepted(false)
+        assertTrue(continued)
+        assertTrue(prefs.hasContinued.value)
+        prefs.setHasContinued(false)
     }
 }

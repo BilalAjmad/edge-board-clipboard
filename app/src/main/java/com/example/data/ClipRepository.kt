@@ -8,8 +8,7 @@ import java.util.UUID
 
 class ClipRepository(
     private val clipDao: ClipDao,
-    private val templateDao: PromptTemplateDao? = null,
-    var syncManager: FirebaseSyncManager? = null
+    private val templateDao: PromptTemplateDao? = null
 ) {
     val allClips: Flow<List<ClipItem>> = clipDao.getAllClips()
     val allTemplates: Flow<List<PromptTemplateEntity>>? = templateDao?.getAllTemplates()
@@ -43,12 +42,10 @@ class ClipRepository(
                 )
             )
         }
-        syncManager?.triggerSync()
     }
 
     suspend fun deleteById(id: Int) {
         clipDao.softDeleteClipById(id)
-        syncManager?.triggerSync()
     }
 
     suspend fun restoreClip(clip: ClipItem) {
@@ -84,17 +81,14 @@ class ClipRepository(
                 )
             }
         }
-        syncManager?.triggerSync()
     }
 
     suspend fun deleteAll() {
         clipDao.softDeleteAllClips()
-        syncManager?.triggerSync()
     }
 
     suspend fun deleteAllUnpinned() {
         clipDao.softDeleteAllUnpinnedClips()
-        syncManager?.triggerSync()
     }
 
     suspend fun clearAllLocalData() {
@@ -104,12 +98,10 @@ class ClipRepository(
 
     suspend fun togglePin(id: Int, currentPinned: Boolean) {
         clipDao.updatePinnedStatus(id, !currentPinned, System.currentTimeMillis())
-        syncManager?.triggerSync()
     }
 
     suspend fun updateCategory(id: Int, category: String) {
         clipDao.updateCategory(id, category)
-        syncManager?.triggerSync()
     }
 
     suspend fun updateClipText(id: Int, newText: String, categoryOverride: String? = null): Result<String> {
@@ -121,18 +113,10 @@ class ClipRepository(
 
         if (duplicate != null && duplicate.id != id) {
             if (duplicate.pendingDelete) {
-                if (duplicate.syncedToCloud) {
-                    // Rename pending-delete row to free the UNIQUE text index while preserving cloudId for Firestore deletion
-                    clipDao.updateClip(duplicate.copy(text = "__pending_delete_${duplicate.id}_${duplicate.cloudId}"))
-                } else {
-                    // Remove never-synced soft-deleted row so current clip can safely take the text
-                    clipDao.deleteClipById(duplicate.id)
-                }
+                clipDao.deleteClipById(duplicate.id)
                 clipDao.updateClipTextAndCategory(id, trimmed, cat, now)
-                syncManager?.triggerSync()
                 return Result.success("Clip updated")
             }
-            // Merge into existing active clip to avoid SQLite UNIQUE constraint crash
             val current = clipDao.getClipById(id)
             val mergedPinned = duplicate.isPinned || (current?.isPinned == true)
             clipDao.updateClip(
@@ -144,12 +128,10 @@ class ClipRepository(
                 )
             )
             clipDao.softDeleteClipById(id)
-            syncManager?.triggerSync()
             return Result.success("Merged with identical existing clip")
         }
 
         clipDao.updateClipTextAndCategory(id, trimmed, cat, now)
-        syncManager?.triggerSync()
         return Result.success("Clip updated")
     }
 
@@ -169,9 +151,6 @@ class ClipRepository(
         }
 
         val oldClipsCount = clipDao.softDeleteClipsOlderThan(olderThanMillis)
-        if (duplicatesCount > 0 || oldClipsCount > 0) {
-            syncManager?.triggerSync()
-        }
         return Pair(duplicatesCount, oldClipsCount)
     }
 
@@ -197,13 +176,11 @@ class ClipRepository(
                 pendingDelete = false
             )
         )
-        syncManager?.triggerSync()
     }
 
     suspend fun deleteCustomTemplate(id: String) {
         val dao = templateDao ?: return
         dao.softDeleteTemplate(id)
-        syncManager?.triggerSync()
     }
 
     suspend fun migrateLegacyTemplatesIfNeeded(context: Context) {
@@ -235,7 +212,6 @@ class ClipRepository(
                         )
                     }
                 }
-                syncManager?.triggerSync()
             } catch (_: Exception) {
             }
         }

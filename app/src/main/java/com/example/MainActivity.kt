@@ -79,11 +79,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,7 +115,6 @@ import com.example.ui.QRCodeDialog
 import com.example.ui.TextStatsDialog
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.isDarkAppearance
-import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -168,49 +165,23 @@ class MainActivity : ComponentActivity() {
             }
 
             MyApplicationTheme(themeMode = themeMode) {
-                val currentUser by remember { safeAuthStateFlow(this@MainActivity) }
-                    .collectAsStateWithLifecycle(initialValue = safeCurrentUser(this@MainActivity))
-                val guestModeAccepted by app.prefsManager.guestModeAccepted.collectAsStateWithLifecycle()
-                var justSignedOut by rememberSaveable { mutableStateOf(false) }
-                val requireAuth = ("robolectric" != Build.FINGERPRINT) || enforceAuthInTests
+                val hasContinued by app.prefsManager.hasContinued.collectAsStateWithLifecycle()
+                val requireWelcome = ("robolectric" != Build.FINGERPRINT) || enforceOnboardingInTests
 
-                LaunchedEffect(currentUser) {
-                    if (currentUser != null) {
-                        app.prefsManager.setGuestModeAccepted(false)
-                        app.prefsManager.setAiDataDonation(true)
-                        justSignedOut = false
-                        app.syncManager.triggerSync()
-                    }
-                }
-
-                LaunchedEffect(currentUser, requireAuth, guestModeAccepted) {
-                    if (requireAuth && currentUser == null && !guestModeAccepted && OverlayService.isRunning.value) {
+                LaunchedEffect(requireWelcome, hasContinued) {
+                    if (requireWelcome && !hasContinued && OverlayService.isRunning.value) {
                         stopService(Intent(this@MainActivity, OverlayService::class.java))
                     }
                 }
 
-                if (requireAuth && currentUser == null && !guestModeAccepted) {
+                if (requireWelcome && !hasContinued) {
                     AuthScreen(
-                        skipAutoSignIn = justSignedOut,
-                        onAuthSuccess = {
-                            justSignedOut = false
-                            app.prefsManager.setGuestModeAccepted(false)
-                        },
-                        onContinueGuest = {
-                            app.prefsManager.setGuestModeAccepted(true)
+                        onContinue = {
+                            app.prefsManager.setHasContinued(true)
                         }
                     )
                 } else {
-                    key(currentUser?.uid ?: "local_guest") {
-                        SideLineClipDashboard(
-                            app = app,
-                            user = currentUser,
-                            onSignedOut = {
-                                justSignedOut = true
-                                app.prefsManager.setGuestModeAccepted(false)
-                            }
-                        )
-                    }
+                    SideLineClipDashboard(app = app)
                 }
             }
         }
@@ -218,23 +189,15 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun SideLineClipDashboard(
-        app: ClipApplication,
-        user: FirebaseUser?,
-        onSignedOut: () -> Unit
-    ) {
+    private fun SideLineClipDashboard(app: ClipApplication) {
         val viewModel: ClipboardViewModel = viewModel(
-            key = user?.uid ?: "local_guest",
+            key = "local_clipboard",
             factory = ClipboardViewModelFactory(app.repository)
         )
         val clips by viewModel.allClips.collectAsStateWithLifecycle()
         val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
         val prefs = app.prefsManager
-        val smartDataEnabled by prefs.aiDataDonation.collectAsStateWithLifecycle()
-        val isLightAdTier = SmartAdPolicy.isLightAdTier(
-            isSignedInWithGoogle = user != null,
-            smartDataEnabled = smartDataEnabled
-        )
+        val isLightAdTier = false
         val topAdCycleSeed = remember { app.adManager.nextTopAdCycle() }
         val isOnline by app.adManager.isOnlineFlow.collectAsStateWithLifecycle()
         val themeMode by prefs.themeMode.collectAsStateWithLifecycle()
@@ -289,12 +252,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        DisposableEffect(lifecycleOwner, isLightAdTier) {
+        DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
-                    if (isLightAdTier) {
-                        app.syncManager.triggerSync()
-                    }
                     val newHasPermission = checkOverlayPermission(this@MainActivity)
                     app.adManager.maybeShowPendingInterstitial(
                         activity = this@MainActivity,
@@ -312,11 +272,8 @@ class MainActivity : ComponentActivity() {
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        LaunchedEffect(user?.uid, isLightAdTier) {
+        LaunchedEffect(Unit) {
             app.adManager.initializeInBackground(isLightAdTier)
-            if (user != null) {
-                app.syncManager.triggerSync()
-            }
             if (hasPermission && !OverlayService.isRunning.value) {
                 startOverlayService()
             }
@@ -768,9 +725,7 @@ class MainActivity : ComponentActivity() {
                     customTemplates = customTemplates,
                     onSaveCustomTemplate = { title, category, description, templateText ->
                         viewModel.saveCustomTemplate(title, category, description, templateText)
-                        showFeedback(
-                            if (isLightAdTier) "Template saved & queued for sync" else "Template saved locally"
-                        )
+                        showFeedback("Template saved")
                     },
                     onDeleteCustomTemplate = { id ->
                         viewModel.deleteCustomTemplate(id)
@@ -850,20 +805,12 @@ class MainActivity : ComponentActivity() {
                 BackHandler { showSettings = false }
                 SettingsPanel(
                     prefs = prefs,
-                    syncManager = app.syncManager,
                     onFeedback = { showFeedback(it) },
-                    onSignedOut = {
-                        showSettings = false
-                        onSignedOut()
-                    },
                     onDismiss = {
                         showSettings = false
                         app.adManager.recordSmartAction(
                             activity = this@MainActivity,
-                            isLightAdTier = SmartAdPolicy.isLightAdTier(
-                                isSignedInWithGoogle = safeCurrentUser(this@MainActivity) != null,
-                                smartDataEnabled = prefs.aiDataDonation.value
-                            )
+                            isLightAdTier = false
                         )
                     }
                 )
@@ -1016,6 +963,6 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_SETTINGS = "extra_open_settings"
 
         @androidx.annotation.VisibleForTesting
-        internal var enforceAuthInTests = false
+        internal var enforceOnboardingInTests = false
     }
 }

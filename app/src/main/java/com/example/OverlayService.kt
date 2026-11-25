@@ -398,10 +398,8 @@ class OverlayService : Service() {
                         enter = slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(280)),
                         exit = slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(260))
                     ) {
-                        val currentUser by remember { safeAuthStateFlow(this@OverlayService) }
-                            .collectAsStateWithLifecycle(initialValue = safeCurrentUser(this@OverlayService))
                         val viewModel: ClipboardViewModel = viewModel(
-                            key = currentUser?.uid ?: "local_guest",
+                            key = "local_clipboard",
                             factory = ClipboardViewModelFactory(app.repository)
                         )
 
