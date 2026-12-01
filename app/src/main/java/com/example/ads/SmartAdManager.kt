@@ -10,7 +10,6 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
-import android.os.Bundle
 import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
@@ -47,20 +46,16 @@ import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.ClipItem
-import com.google.ads.mediation.admob.AdMobAdapter
-import com.google.android.gms.ads.AdError
-import com.google.android.gms.ads.AdListener
-import com.google.android.gms.ads.AdLoader
-import com.google.android.gms.ads.AdRequest
-import com.google.android.gms.ads.FullScreenContentCallback
-import com.google.android.gms.ads.LoadAdError
-import com.google.android.gms.ads.MobileAds
-import com.google.android.gms.ads.interstitial.InterstitialAd
-import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
-import com.google.android.gms.ads.nativead.MediaView
-import com.google.android.gms.ads.nativead.NativeAd
-import com.google.android.gms.ads.nativead.NativeAdOptions
-import com.google.android.gms.ads.nativead.NativeAdView
+import com.startapp.sdk.ads.nativead.NativeAdDetails
+import com.startapp.sdk.ads.nativead.NativeAdDisplayListener
+import com.startapp.sdk.ads.nativead.NativeAdInterface
+import com.startapp.sdk.ads.nativead.NativeAdPreferences
+import com.startapp.sdk.ads.nativead.StartAppNativeAd
+import com.startapp.sdk.adsbase.Ad
+import com.startapp.sdk.adsbase.StartAppAd
+import com.startapp.sdk.adsbase.StartAppSDK
+import com.startapp.sdk.adsbase.adlisteners.AdDisplayListener
+import com.startapp.sdk.adsbase.adlisteners.AdEventListener
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +73,7 @@ sealed interface ClipboardFeedRow {
 }
 
 object SmartAdPolicy {
-    // Tier 1: Google Sign-In + Smart Sync ON ("Some ads" — 40s interstitial cooldown, 1 always / sometimes 2 top, every 4th clip)
+    // Tier 1: ("Some ads" — 40s interstitial cooldown, 1 always / sometimes 2 top, every 4th clip)
     const val GOOGLE_SMART_ACTIONS_PER_AD = 2
     const val GOOGLE_SMART_COOLDOWN_MILLIS = 40_000L
     const val GOOGLE_SMART_INLINE_INTERVAL = 4
@@ -93,23 +88,19 @@ object SmartAdPolicy {
     fun isLightAdTier(isSignedInWithGoogle: Boolean, smartDataEnabled: Boolean): Boolean =
         isSignedInWithGoogle && smartDataEnabled
 
-    fun resolveNativeUnitId(configuredUnitId: String): String =
-        configuredUnitId.trim().takeIf { it.startsWith("ca-app-pub-") } ?: ""
-
-    fun resolveInterstitialUnitId(configuredUnitId: String): String =
-        configuredUnitId.trim().takeIf { it.startsWith("ca-app-pub-") } ?: ""
+    fun resolveStartIoAppId(configuredAppId: String): String {
+        val trimmed = configuredAppId.trim()
+        if (trimmed.isEmpty() ||
+            trimmed.equals("null", ignoreCase = true) ||
+            trimmed.startsWith("YOUR_", ignoreCase = true)
+        ) {
+            return ""
+        }
+        return trimmed
+    }
 
     fun cooldownMillis(isLightAdTier: Boolean): Long =
         if (isLightAdTier) GOOGLE_SMART_COOLDOWN_MILLIS else GUEST_COOLDOWN_MILLIS
-
-    fun buildPrivacyAwareAdRequest(isLightAdTier: Boolean): AdRequest {
-        val builder = AdRequest.Builder()
-        if (!isLightAdTier) {
-            val extras = Bundle().apply { putString("npa", "1") }
-            builder.addNetworkExtrasBundle(AdMobAdapter::class.java, extras)
-        }
-        return builder.build()
-    }
 
     /**
      * Always shows 1 pinned native ad on top, and sometimes 2:
@@ -206,15 +197,16 @@ class SmartAdManager(context: Context) {
     private var retryJob: Job? = null
 
     @Volatile
-    private var interstitialAd: InterstitialAd? = null
+    private var interstitialAd: StartAppAd? = null
 
     @Volatile
-    private var pendingHostInterstitial: InterstitialAd? = null
+    private var pendingHostInterstitial: StartAppAd? = null
 
-    private data class CachedNativeEntry(val ad: NativeAd, val loadedAtMillis: Long)
+    private data class CachedNativeEntry(val ad: NativeAdDetails, val loadedAtMillis: Long)
 
     private val nativeAdLock = Any()
     private val nativeAdPool = LinkedHashMap<String, CachedNativeEntry>(8, 0.75f, true)
+    private val nativeAdBuffer = ArrayDeque<CachedNativeEntry>()
 
     init {
         registerConnectivityMonitor()
@@ -224,43 +216,75 @@ class SmartAdManager(context: Context) {
         topAdCycleCounter++
     }
 
-    fun getCachedNativeAd(cacheKey: String): NativeAd? {
-        var expired: NativeAd? = null
+    fun getConfiguredAppId(): String {
+        val raw = try {
+            BuildConfig.STARTIO_APP_ID
+        } catch (_: Exception) {
+            ""
+        }
+        return SmartAdPolicy.resolveStartIoAppId(raw)
+    }
+
+    fun getCachedNativeAd(cacheKey: String): NativeAdDetails? {
+        val now = System.currentTimeMillis()
+        var expired: NativeAdDetails? = null
         val valid = synchronized(nativeAdLock) {
-            val entry = nativeAdPool[cacheKey] ?: return null
-            if (System.currentTimeMillis() - entry.loadedAtMillis >= NATIVE_AD_TTL_MILLIS) {
-                nativeAdPool.remove(cacheKey)
-                expired = entry.ad
-                null
+            val entry = nativeAdPool[cacheKey]
+            if (entry != null) {
+                if (now - entry.loadedAtMillis >= NATIVE_AD_TTL_MILLIS) {
+                    nativeAdPool.remove(cacheKey)
+                    expired = entry.ad
+                    null
+                } else {
+                    entry.ad
+                }
             } else {
-                entry.ad
+                var pulled: NativeAdDetails? = null
+                while (nativeAdBuffer.isNotEmpty()) {
+                    val buffered = nativeAdBuffer.removeFirst()
+                    if (now - buffered.loadedAtMillis < NATIVE_AD_TTL_MILLIS) {
+                        nativeAdPool[cacheKey] = buffered
+                        pulled = buffered.ad
+                        break
+                    }
+                }
+                pulled
             }
         }
         if (expired != null) {
-            mainScope.launch { runCatching { expired?.destroy() } }
+            mainScope.launch { runCatching { expired?.unregisterView() } }
         }
         return valid
     }
 
-    fun cacheNativeAd(cacheKey: String, ad: NativeAd) {
-        var evicted: NativeAd? = null
+    fun cacheNativeBatch(primaryCacheKey: String, ads: List<NativeAdDetails>): NativeAdDetails? {
+        if (ads.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        var evicted: NativeAdDetails? = null
+        val primary = ads.first()
         synchronized(nativeAdLock) {
-            val previous = nativeAdPool.put(cacheKey, CachedNativeEntry(ad, System.currentTimeMillis()))?.ad
-            if (previous != null && previous !== ad) {
+            val previous = nativeAdPool.put(primaryCacheKey, CachedNativeEntry(primary, now))?.ad
+            if (previous != null && previous !== primary) {
                 evicted = previous
             }
             if (nativeAdPool.size > MAX_CACHED_NATIVE_ADS) {
                 val eldestKey = nativeAdPool.keys.firstOrNull()
-                if (eldestKey != null && eldestKey != cacheKey) {
+                if (eldestKey != null && eldestKey != primaryCacheKey) {
                     evicted = nativeAdPool.remove(eldestKey)?.ad
                 }
             }
-        }
-        if (evicted != null && evicted !== ad) {
-            mainScope.launch {
-                runCatching { evicted?.destroy() }
+            for (extraIndex in 1 until ads.size) {
+                if (nativeAdBuffer.size < MAX_BUFFERED_NATIVE_ADS) {
+                    nativeAdBuffer.addLast(CachedNativeEntry(ads[extraIndex], now))
+                }
             }
         }
+        if (evicted != null && evicted !== primary) {
+            mainScope.launch {
+                runCatching { evicted?.unregisterView() }
+            }
+        }
+        return primary
     }
 
     private fun registerConnectivityMonitor() {
@@ -282,7 +306,7 @@ class SmartAdManager(context: Context) {
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     val hasNet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     _isOnlineFlow.value = hasNet
-                    if (hasNet && interstitialAd == null) {
+                    if (hasNet && (interstitialAd == null || interstitialAd?.isReady != true)) {
                         preloadIfNeeded(lastLightAdTier)
                     }
                 }
@@ -306,19 +330,28 @@ class SmartAdManager(context: Context) {
     fun initializeInBackground(isLightAdTier: Boolean) {
         lastLightAdTier = isLightAdTier
         if ("robolectric" == Build.FINGERPRINT) return
+        val appId = getConfiguredAppId()
+        if (appId.isBlank()) {
+            Log.w(TAG, "STARTIO_APP_ID secret is not configured; skipping Start.io initialization.")
+            return
+        }
         if (isInitialized) {
             preloadIfNeeded(isLightAdTier)
             return
         }
         isInitialized = true
-        ioScope.launch {
+        mainScope.launch {
             try {
-                MobileAds.initialize(appContext) {
-                    preloadIfNeeded(lastLightAdTier)
-                }
+                StartAppAd.disableAutoInterstitial()
+                StartAppSDK.initParams(appContext, appId)
+                    .setReturnAdsEnabled(false)
+                    .setCallback {
+                        preloadIfNeeded(lastLightAdTier)
+                    }
+                    .init()
             } catch (e: Exception) {
                 isInitialized = false
-                Log.w(TAG, "MobileAds init skipped: ${e.message}")
+                Log.w(TAG, "Start.io init skipped: ${e.message}")
             }
         }
     }
@@ -326,43 +359,34 @@ class SmartAdManager(context: Context) {
     fun preloadIfNeeded(isLightAdTier: Boolean) {
         lastLightAdTier = isLightAdTier
         if ("robolectric" == Build.FINGERPRINT) return
-        if (interstitialAd != null || isLoadingAd || !isNetworkAvailable()) return
-        val configuredId = try {
-            BuildConfig.ADMOB_INTERSTITIAL_ID
-        } catch (_: Exception) {
-            ""
-        }
-        val unitId = SmartAdPolicy.resolveInterstitialUnitId(configuredId)
-        if (unitId.isBlank()) {
-            Log.w(TAG, "ADMOB_INTERSTITIAL_ID secret is not configured; skipping interstitial preload.")
-            return
-        }
+        val appId = getConfiguredAppId()
+        if (appId.isBlank()) return
+        if (interstitialAd?.isReady == true || isLoadingAd || !isNetworkAvailable()) return
 
         isLoadingAd = true
         mainScope.launch {
             try {
-                InterstitialAd.load(
-                    appContext,
-                    unitId,
-                    SmartAdPolicy.buildPrivacyAwareAdRequest(isLightAdTier),
-                    object : InterstitialAdLoadCallback() {
-                        override fun onAdLoaded(ad: InterstitialAd) {
+                val candidateAd = StartAppAd(appContext)
+                candidateAd.loadAd(
+                    StartAppAd.AdMode.FULLPAGE,
+                    object : AdEventListener {
+                        override fun onReceiveAd(ad: Ad) {
                             isLoadingAd = false
                             preloadRetryAttempt = 0
-                            interstitialAd = ad
+                            interstitialAd = candidateAd
                         }
 
-                        override fun onAdFailedToLoad(error: LoadAdError) {
+                        override fun onFailedToReceiveAd(ad: Ad?) {
                             isLoadingAd = false
                             interstitialAd = null
-                            Log.w(TAG, "Interstitial failed to load (code=${error.code}): ${error.message}")
+                            Log.w(TAG, "Start.io interstitial failed to load: ${ad?.errorMessage ?: "unknown"}")
                             schedulePreloadRetry()
                         }
                     }
                 )
             } catch (e: Exception) {
                 isLoadingAd = false
-                Log.w(TAG, "Ad load failed: ${e.message}")
+                Log.w(TAG, "Start.io ad load failed: ${e.message}")
             }
         }
     }
@@ -378,7 +402,7 @@ class SmartAdManager(context: Context) {
         retryJob?.cancel()
         retryJob = ioScope.launch {
             delay(delayMs)
-            if (interstitialAd == null && isNetworkAvailable()) {
+            if (interstitialAd?.isReady != true && isNetworkAvailable()) {
                 preloadIfNeeded(lastLightAdTier)
             }
         }
@@ -390,7 +414,7 @@ class SmartAdManager(context: Context) {
 
     /**
      * Records a user tap/action inside the floating Edge Panel.
-     * If cooldown/cadence is satisfied and a real AdMob Interstitial is ready, closes the Edge Panel
+     * If cooldown/cadence is satisfied and a real Start.io Interstitial is ready, closes the Edge Panel
      * and launches [AdHostActivity] immediately to show it cleanly without disturbing MainActivity.
      */
     fun recordOverlayAction(
@@ -407,7 +431,7 @@ class SmartAdManager(context: Context) {
         val now = System.currentTimeMillis()
         val lastShown = prefs.getLong(KEY_LAST_SHOWN_AT, 0L)
         val online = isNetworkAvailable()
-        val adToShow = interstitialAd
+        val adToShow = interstitialAd?.takeIf { it.isReady }
 
         if ("robolectric" != Build.FINGERPRINT &&
             online &&
@@ -461,30 +485,36 @@ class SmartAdManager(context: Context) {
         if (ad === interstitialAd) {
             interstitialAd = null
         }
-        if (ad == null || activity.isFinishing || activity.isDestroyed) {
+        if (ad == null || !ad.isReady || activity.isFinishing || activity.isDestroyed) {
             preloadIfNeeded(lastLightAdTier)
             return false
         }
-        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
-            override fun onAdShowedFullScreenContent() {
-                onAdShown()
-            }
-
-            override fun onAdDismissedFullScreenContent() {
-                preloadIfNeeded(lastLightAdTier)
-                onFinished()
-            }
-
-            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                preloadIfNeeded(lastLightAdTier)
-                onFinished()
-            }
-        }
         return try {
-            ad.show(activity)
-            true
+            val shown = ad.showAd(object : AdDisplayListener {
+                override fun adHidden(displayedAd: Ad?) {
+                    preloadIfNeeded(lastLightAdTier)
+                    onFinished()
+                }
+
+                override fun adDisplayed(displayedAd: Ad?) {
+                    onAdShown()
+                }
+
+                override fun adClicked(displayedAd: Ad?) {
+                    onAdShown()
+                }
+
+                override fun adNotDisplayed(displayedAd: Ad?) {
+                    preloadIfNeeded(lastLightAdTier)
+                    onFinished()
+                }
+            })
+            if (!shown) {
+                preloadIfNeeded(lastLightAdTier)
+            }
+            shown
         } catch (e: Exception) {
-            Log.w(TAG, "AdHostActivity failed to show ad: ${e.message}")
+            Log.w(TAG, "AdHostActivity failed to show Start.io ad: ${e.message}")
             preloadIfNeeded(lastLightAdTier)
             false
         }
@@ -549,7 +579,10 @@ class SmartAdManager(context: Context) {
 
         val now = System.currentTimeMillis()
         val lastShown = prefs.getLong(KEY_LAST_SHOWN_AT, 0L)
-        val adToShow = interstitialAd ?: return false
+        val adToShow = interstitialAd?.takeIf { it.isReady } ?: run {
+            preloadIfNeeded(isLightAdTier)
+            return false
+        }
         if (!SmartAdPolicy.shouldShowAd(
                 isLightAdTier = isLightAdTier,
                 isOnline = online,
@@ -568,20 +601,27 @@ class SmartAdManager(context: Context) {
             putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, false)
         }
 
-        adToShow.fullScreenContentCallback = object : FullScreenContentCallback() {
-            override fun onAdDismissedFullScreenContent() {
-                preloadIfNeeded(lastLightAdTier)
-            }
-
-            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                preloadIfNeeded(lastLightAdTier)
-            }
-        }
         return try {
-            adToShow.show(activity!!)
-            true
+            val shown = adToShow.showAd(object : AdDisplayListener {
+                override fun adHidden(displayedAd: Ad?) {
+                    preloadIfNeeded(lastLightAdTier)
+                }
+
+                override fun adDisplayed(displayedAd: Ad?) = Unit
+
+                override fun adClicked(displayedAd: Ad?) = Unit
+
+                override fun adNotDisplayed(displayedAd: Ad?) {
+                    preloadIfNeeded(lastLightAdTier)
+                }
+            })
+            if (!shown) {
+                preloadIfNeeded(lastLightAdTier)
+            }
+            shown
         } catch (e: Exception) {
-            Log.w(TAG, "Could not display interstitial: ${e.message}")
+            Log.w(TAG, "Could not display Start.io interstitial: ${e.message}")
+            preloadIfNeeded(lastLightAdTier)
             false
         }
     }
@@ -609,6 +649,7 @@ class SmartAdManager(context: Context) {
     companion object {
         private const val TAG = "SmartAdManager"
         private const val MAX_CACHED_NATIVE_ADS = 36
+        private const val MAX_BUFFERED_NATIVE_ADS = 12
         private const val NATIVE_AD_TTL_MILLIS = 50L * 60_000L
         private const val KEY_ACTION_COUNT = "actions_since_last_ad"
         private const val KEY_LAST_SHOWN_AT = "last_ad_shown_at"
@@ -669,19 +710,14 @@ fun NativeClipAdCard(
     val canTryRealAd = "robolectric" != Build.FINGERPRINT && (isOnline || adManager.isNetworkAvailable())
     if (!canTryRealAd) return
 
-    val nativeUnitId = remember {
-        val configuredId = try {
-            BuildConfig.ADMOB_NATIVE_ID
-        } catch (_: Exception) {
-            ""
-        }
-        SmartAdPolicy.resolveNativeUnitId(configuredId).also { resolved ->
+    val startIoAppId = remember {
+        adManager.getConfiguredAppId().also { resolved ->
             if (resolved.isBlank()) {
-                Log.w("NativeClipAdCard", "ADMOB_NATIVE_ID secret is not configured; native ad skipped.")
+                Log.w("NativeClipAdCard", "STARTIO_APP_ID secret is not configured; native ad skipped.")
             }
         }
     }
-    if (nativeUnitId.isBlank()) return
+    if (startIoAppId.isBlank()) return
 
     val context = LocalContext.current
     val loaderContext = remember(context) {
@@ -691,8 +727,18 @@ fun NativeClipAdCard(
     var loadedNativeAd by remember(cacheKey) { mutableStateOf(adManager.getCachedNativeAd(cacheKey)) }
     var loadAttempt by remember(cacheKey) { mutableIntStateOf(0) }
 
-    LaunchedEffect(cacheKey, nativeUnitId, canTryRealAd, loadAttempt, isLightAdTier) {
-        if (!canTryRealAd || nativeUnitId.isBlank() || loadedNativeAd != null) return@LaunchedEffect
+    LaunchedEffect(cacheKey, startIoAppId, canTryRealAd, loadAttempt, isLightAdTier) {
+        if (!canTryRealAd || startIoAppId.isBlank()) return@LaunchedEffect
+        if (loadedNativeAd == null) {
+            val cachedOrBuffered = adManager.getCachedNativeAd(cacheKey)
+            if (cachedOrBuffered != null) {
+                loadedNativeAd = cachedOrBuffered
+                return@LaunchedEffect
+            }
+        } else {
+            return@LaunchedEffect
+        }
+
         adManager.initializeInBackground(isLightAdTier)
         try {
             if (loadAttempt > 0) {
@@ -703,35 +749,37 @@ fun NativeClipAdCard(
                 }
                 delay(backoffMs)
             }
-            val adLoader = AdLoader.Builder(loaderContext, nativeUnitId)
-                .forNativeAd { ad ->
-                    adManager.cacheNativeAd(cacheKey, ad)
-                    loadedNativeAd = ad
-                }
-                .withAdListener(object : AdListener() {
-                    override fun onAdFailedToLoad(error: LoadAdError) {
+            val nativePrefs = NativeAdPreferences()
+                .setAdsNumber(6)
+                .setAutoBitmapDownload(true)
+                .setImageSize(NativeAdPreferences.NativeAdBitmapSize.SIZE340X340)
+
+            val startAppNativeAd = StartAppNativeAd(loaderContext)
+            startAppNativeAd.loadAd(
+                nativePrefs,
+                object : AdEventListener {
+                    override fun onReceiveAd(ad: Ad) {
+                        val adsList = startAppNativeAd.nativeAds
+                        if (!adsList.isNullOrEmpty()) {
+                            loadedNativeAd = adManager.cacheNativeBatch(cacheKey, adsList)
+                        } else if (loadAttempt < 3) {
+                            loadAttempt++
+                        }
+                    }
+
+                    override fun onFailedToReceiveAd(ad: Ad?) {
                         Log.w(
                             "NativeClipAdCard",
-                            "Native ad $cacheKey failed to load (code=${error.code}): ${error.message}"
+                            "Start.io native ad $cacheKey failed: ${ad?.errorMessage ?: "unknown"}"
                         )
                         if (loadAttempt < 3) {
                             loadAttempt++
                         }
                     }
-
-                    override fun onAdOpened() {
-                        onAdOpened()
-                    }
-                })
-                .withNativeAdOptions(
-                    NativeAdOptions.Builder()
-                        .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
-                        .build()
-                )
-                .build()
-            adLoader.loadAd(SmartAdPolicy.buildPrivacyAwareAdRequest(isLightAdTier))
+                }
+            )
         } catch (e: Exception) {
-            Log.w("NativeClipAdCard", "Native ad load skipped: ${e.message}")
+            Log.w("NativeClipAdCard", "Start.io native ad load skipped: ${e.message}")
         }
     }
 
@@ -760,16 +808,9 @@ fun NativeClipAdCard(
                 fun dp(value: Float): Int =
                     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.resources.displayMetrics).toInt()
 
-                val nativeAdView = NativeAdView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                }
-
                 val rootCol = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(dp(14f), dp(10f), dp(26f), dp(12f))
+                    setPadding(dp(14f), dp(10f), dp(14f), dp(12f))
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -795,7 +836,7 @@ fun NativeClipAdCard(
                 }
 
                 val advertiserView = TextView(ctx).apply {
-                    id = View.generateViewId()
+                    tag = "ad_advertiser"
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     setTextColor(onSurfaceVariantColor)
                     maxLines = 1
@@ -813,7 +854,7 @@ fun NativeClipAdCard(
                 }
 
                 val iconView = ImageView(ctx).apply {
-                    id = View.generateViewId()
+                    tag = "ad_icon"
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     layoutParams = LinearLayout.LayoutParams(dp(40f), dp(40f)).apply {
                         marginEnd = dp(10f)
@@ -828,7 +869,7 @@ fun NativeClipAdCard(
                 }
 
                 val headlineView = TextView(ctx).apply {
-                    id = View.generateViewId()
+                    tag = "ad_headline"
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(onSurfaceColor)
@@ -837,7 +878,7 @@ fun NativeClipAdCard(
                 }
 
                 val bodyView = TextView(ctx).apply {
-                    id = View.generateViewId()
+                    tag = "ad_body"
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setTextColor(onSurfaceVariantColor)
                     maxLines = 2
@@ -849,7 +890,7 @@ fun NativeClipAdCard(
                 textCol.addView(bodyView)
 
                 val ctaView = TextView(ctx).apply {
-                    id = View.generateViewId()
+                    tag = "ad_cta"
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(onPrimaryColor)
@@ -866,43 +907,33 @@ fun NativeClipAdCard(
                 contentRow.addView(textCol)
                 contentRow.addView(ctaView)
 
-                // Policy-compliant MediaView (>= 120dp x 120dp) supporting both Image and Video inventory
-                val mediaView = MediaView(ctx).apply {
-                    id = View.generateViewId()
+                val mediaView = ImageView(ctx).apply {
+                    tag = "ad_media"
+                    scaleType = ImageView.ScaleType.CENTER_CROP
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         dp(120f)
                     ).apply {
                         topMargin = dp(8f)
                     }
-                    minimumWidth = dp(120f)
-                    minimumHeight = dp(120f)
                 }
 
                 rootCol.addView(topRow)
                 rootCol.addView(contentRow)
                 rootCol.addView(mediaView)
-                nativeAdView.addView(rootCol)
-
-                nativeAdView.advertiserView = advertiserView
-                nativeAdView.iconView = iconView
-                nativeAdView.headlineView = headlineView
-                nativeAdView.bodyView = bodyView
-                nativeAdView.callToActionView = ctaView
-                nativeAdView.mediaView = mediaView
-                nativeAdView
+                rootCol
             },
-            update = { nativeAdView ->
-                val badge = nativeAdView.findViewWithTag<TextView>("ad_badge")
+            update = { rootCol ->
+                val badge = rootCol.findViewWithTag<TextView>("ad_badge")
                 badge?.setTextColor(onPrimaryContainerColor)
                 (badge?.background as? GradientDrawable)?.setColor(primaryContainerColor)
 
-                val headline = nativeAdView.headlineView as? TextView
-                val body = nativeAdView.bodyView as? TextView
-                val cta = nativeAdView.callToActionView as? TextView
-                val icon = nativeAdView.iconView as? ImageView
-                val advertiser = nativeAdView.advertiserView as? TextView
-                val media = nativeAdView.mediaView
+                val headline = rootCol.findViewWithTag<TextView>("ad_headline")
+                val body = rootCol.findViewWithTag<TextView>("ad_body")
+                val cta = rootCol.findViewWithTag<TextView>("ad_cta")
+                val icon = rootCol.findViewWithTag<ImageView>("ad_icon")
+                val advertiser = rootCol.findViewWithTag<TextView>("ad_advertiser")
+                val media = rootCol.findViewWithTag<ImageView>("ad_media")
 
                 headline?.setTextColor(onSurfaceColor)
                 body?.setTextColor(onSurfaceVariantColor)
@@ -910,44 +941,62 @@ fun NativeClipAdCard(
                 cta?.setTextColor(onPrimaryColor)
                 (cta?.background as? GradientDrawable)?.setColor(primaryColor)
 
-                headline?.text = nativeAd.headline.orEmpty()
-                if (nativeAd.body.isNullOrBlank()) {
+                headline?.text = nativeAd.title.orEmpty()
+                val desc = nativeAd.description
+                if (desc.isNullOrBlank()) {
                     body?.visibility = View.GONE
                 } else {
                     body?.visibility = View.VISIBLE
-                    body?.text = nativeAd.body
+                    body?.text = desc
                 }
-                if (nativeAd.callToAction.isNullOrBlank()) {
-                    cta?.visibility = View.GONE
-                } else {
-                    cta?.visibility = View.VISIBLE
-                    cta?.text = nativeAd.callToAction
-                }
-                val iconDrawable = nativeAd.icon?.drawable
-                if (iconDrawable == null) {
+
+                val ctaLabel = nativeAd.callToAction?.takeIf { it.isNotBlank() } ?: "Install"
+                cta?.visibility = View.VISIBLE
+                cta?.text = ctaLabel
+
+                val iconBitmap = nativeAd.secondaryImageBitmap ?: nativeAd.imageBitmap
+                if (iconBitmap == null) {
                     icon?.visibility = View.GONE
                 } else {
                     icon?.visibility = View.VISIBLE
-                    icon?.setImageDrawable(iconDrawable)
-                }
-                if (nativeAd.advertiser.isNullOrBlank()) {
-                    advertiser?.visibility = View.GONE
-                } else {
-                    advertiser?.visibility = View.VISIBLE
-                    advertiser?.text = nativeAd.advertiser
+                    icon?.setImageBitmap(iconBitmap)
                 }
 
-                val mediaContent = nativeAd.mediaContent
-                if (mediaContent != null && (mediaContent.hasVideoContent() || mediaContent.mainImage != null)) {
+                val categoryLabel = nativeAd.category?.takeIf { it.isNotBlank() }
+                    ?: if (nativeAd.isApp) "Sponsored App" else "Sponsored"
+                advertiser?.visibility = View.VISIBLE
+                advertiser?.text = categoryLabel
+
+                val primaryBitmap = nativeAd.imageBitmap
+                if (primaryBitmap != null && primaryBitmap !== nativeAd.secondaryImageBitmap) {
                     media?.visibility = View.VISIBLE
-                    media?.mediaContent = mediaContent
+                    media?.setImageBitmap(primaryBitmap)
                 } else {
                     media?.visibility = View.GONE
                 }
 
-                if (nativeAdView.tag !== nativeAd) {
-                    nativeAdView.tag = nativeAd
-                    nativeAdView.setNativeAd(nativeAd)
+                if (rootCol.tag !== nativeAd) {
+                    (rootCol.tag as? NativeAdDetails)?.let { previous ->
+                        runCatching { previous.unregisterView() }
+                    }
+                    rootCol.tag = nativeAd
+                    val clickableViews = listOfNotNull(rootCol, cta)
+                    runCatching {
+                        nativeAd.registerViewForInteraction(
+                            rootCol,
+                            clickableViews,
+                            object : NativeAdDisplayListener {
+                                override fun adHidden(ad: NativeAdInterface?) = Unit
+                                override fun adDisplayed(ad: NativeAdInterface?) = Unit
+                                override fun adClicked(ad: NativeAdInterface?) {
+                                    onAdOpened()
+                                }
+                                override fun adNotDisplayed(ad: NativeAdInterface?) = Unit
+                            }
+                        )
+                    }.onFailure {
+                        runCatching { nativeAd.registerViewForInteraction(rootCol) }
+                    }
                 }
             }
         )

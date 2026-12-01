@@ -11,7 +11,7 @@
     <string name="undo_action">UNDO</string>
     <string name="swipe_delete_label">Delete</string>
     <string name="settings_about_title">About &amp; Privacy</string>
-    <string name="settings_privacy_summary">All clipboard items and custom prompt templates are stored locally on your device. Non-personalized Google AdMob ads keep every tool unlocked for free.</string>
+    <string name="settings_privacy_summary">All clipboard items and custom prompt templates are stored locally on your device. Start.io ads keep every tool unlocked for free.</string>
     <string name="privacy_policy_title">Privacy Policy</string>
     <string name="read_privacy_policy">Read Full Privacy Policy</string>
 </resources>

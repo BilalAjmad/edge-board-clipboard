@@ -476,30 +476,22 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun smartAdPolicy_resolvesConfiguredProductionUnitIds() {
+    fun smartAdPolicy_resolvesConfiguredStartIoAppId() {
         assertEquals(
-            "ca-app-pub-0000000000000000/1111111111",
-            com.example.ads.SmartAdPolicy.resolveNativeUnitId("  ca-app-pub-0000000000000000/1111111111  ")
+            "201234567",
+            com.example.ads.SmartAdPolicy.resolveStartIoAppId("  201234567  ")
         )
         assertEquals(
             "",
-            com.example.ads.SmartAdPolicy.resolveNativeUnitId("YOUR_ADMOB_NATIVE_AD_UNIT_ID")
+            com.example.ads.SmartAdPolicy.resolveStartIoAppId("YOUR_STARTIO_APP_ID")
         )
         assertEquals(
             "",
-            com.example.ads.SmartAdPolicy.resolveNativeUnitId("   ")
-        )
-        assertEquals(
-            "ca-app-pub-0000000000000000/2222222222",
-            com.example.ads.SmartAdPolicy.resolveInterstitialUnitId("  ca-app-pub-0000000000000000/2222222222  ")
+            com.example.ads.SmartAdPolicy.resolveStartIoAppId("null")
         )
         assertEquals(
             "",
-            com.example.ads.SmartAdPolicy.resolveInterstitialUnitId("YOUR_ADMOB_INTERSTITIAL_AD_UNIT_ID")
-        )
-        assertEquals(
-            "",
-            com.example.ads.SmartAdPolicy.resolveInterstitialUnitId("")
+            com.example.ads.SmartAdPolicy.resolveStartIoAppId("   ")
         )
     }
 

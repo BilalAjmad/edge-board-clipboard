@@ -100,8 +100,8 @@ class ExampleUnitTest {
         assertTrue(guestRows[3] is com.example.ads.ClipboardFeedRow.InlineAdRow)
         assertTrue(guestRows[7] is com.example.ads.ClipboardFeedRow.InlineAdRow)
 
-        assertEquals("", com.example.ads.SmartAdPolicy.resolveNativeUnitId("YOUR_ADMOB_NATIVE_AD_UNIT_ID"))
-        assertEquals("ca-app-pub-123/456", com.example.ads.SmartAdPolicy.resolveInterstitialUnitId(" ca-app-pub-123/456 "))
+        assertEquals("", com.example.ads.SmartAdPolicy.resolveStartIoAppId("YOUR_STARTIO_APP_ID"))
+        assertEquals("201234567", com.example.ads.SmartAdPolicy.resolveStartIoAppId(" 201234567 "))
     }
 
     @Test

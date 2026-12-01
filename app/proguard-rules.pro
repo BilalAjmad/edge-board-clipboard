@@ -1,4 +1,4 @@
-# Keep @Keep classes and Firestore model classes for release R8/ProGuard builds
+# Keep @Keep classes and model classes for release R8/ProGuard builds
 -keepclassmembers class * {
     @androidx.annotation.Keep <methods>;
 }
@@ -8,12 +8,15 @@
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class * { *; }
 
-# Keep AdMob ad trampoline host activity, SDK callbacks & Mediation AdMobAdapter
+# Keep ad trampoline host activity & Start.io SDK classes
 -keep class com.example.ads.AdHostActivity { *; }
--keep class com.google.android.gms.ads.** { *; }
--keep class com.google.ads.mediation.** { *; }
+-keep class com.startapp.** { *; }
+-keep class com.truenet.** { *; }
+-dontwarn android.webkit.JavascriptInterface
+-dontwarn com.startapp.**
+-dontwarn org.jetbrains.annotations.**
 
 # Retain generics, annotations, source file & line numbers
--keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+-keepattributes Exceptions,Signature,InnerClasses,Deprecated,EnclosingMethod,*Annotation*
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile

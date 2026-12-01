@@ -72,9 +72,7 @@ jobs:
 
       - name: Prepare keystore and environment secrets
         env:
-          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
-          ADMOB_NATIVE_ID: ${{ secrets.ADMOB_NATIVE_ID }}
-          ADMOB_INTERSTITIAL_ID: ${{ secrets.ADMOB_INTERSTITIAL_ID }}
+          STARTIO_APP_ID: ${{ secrets.STARTIO_APP_ID }}
         run: |
           if [ ! -s debug.keystore ] && [ -s debug.keystore.base64 ]; then
             tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
@@ -96,59 +94,20 @@ jobs:
           echo "debug.keystore ready ($(wc -c < debug.keystore) bytes)"
 
           if [ ! -f .env.example ]; then
-            printf "ADMOB_APP_ID=ca-app-pub-3940256099942544~3347511713\nADMOB_NATIVE_ID=YOUR_ADMOB_NATIVE_AD_UNIT_ID\nADMOB_INTERSTITIAL_ID=YOUR_ADMOB_INTERSTITIAL_AD_UNIT_ID\n" > .env.example
+            printf "STARTIO_APP_ID=YOUR_STARTIO_APP_ID\n" > .env.example
           fi
 
-          CLEAN_APP_ID=$(printf '%s' "$ADMOB_APP_ID" | tr -d "[:space:]\"'" | sed 's/^ADMOB_APP_ID=//')
-          CLEAN_NATIVE_ID=$(printf '%s' "$ADMOB_NATIVE_ID" | tr -d "[:space:]\"'" | sed 's/^ADMOB_NATIVE_ID=//')
-          CLEAN_INTERSTITIAL_ID=$(printf '%s' "$ADMOB_INTERSTITIAL_ID" | tr -d "[:space:]\"'" | sed 's/^ADMOB_INTERSTITIAL_ID=//')
+          CLEAN_APP_ID=$(printf '%s' "$STARTIO_APP_ID" | tr -d "[:space:]\"'" | sed 's/^STARTIO_APP_ID=//')
+          FINAL_APP_ID="YOUR_STARTIO_APP_ID"
 
-          FINAL_APP_ID="ca-app-pub-3940256099942544~3347511713"
-          FINAL_NATIVE_ID="YOUR_ADMOB_NATIVE_AD_UNIT_ID"
-          FINAL_INTERSTITIAL_ID="YOUR_ADMOB_INTERSTITIAL_AD_UNIT_ID"
-
-          if [ -n "$CLEAN_APP_ID" ]; then
-            case "$CLEAN_APP_ID" in
-              ca-app-pub-*~*)
-                FINAL_APP_ID="$CLEAN_APP_ID"
-                ;;
-              *)
-                echo "::warning::ADMOB_APP_ID format invalid (expected ca-app-pub-xxx~yyy). Falling back to default test App ID."
-                ;;
-            esac
+          if [ -n "$CLEAN_APP_ID" ] && [ "$CLEAN_APP_ID" != "YOUR_STARTIO_APP_ID" ]; then
+            FINAL_APP_ID="$CLEAN_APP_ID"
           else
-            echo "::warning::GitHub Secret ADMOB_APP_ID is not set; using default sample App ID."
+            echo "::warning::GitHub Secret STARTIO_APP_ID is not set; Start.io ads will remain inactive in this build until configured."
           fi
 
-          if [ -n "$CLEAN_NATIVE_ID" ]; then
-            case "$CLEAN_NATIVE_ID" in
-              ca-app-pub-*/*)
-                FINAL_NATIVE_ID="$CLEAN_NATIVE_ID"
-                ;;
-              *)
-                echo "::warning::ADMOB_NATIVE_ID format invalid (expected ca-app-pub-xxx/yyy). Native ads disabled in this build."
-                ;;
-            esac
-          else
-            echo "::warning::GitHub Secret ADMOB_NATIVE_ID is not set; Native ads will not load in GitHub Release APK/AAB."
-          fi
-
-          if [ -n "$CLEAN_INTERSTITIAL_ID" ]; then
-            case "$CLEAN_INTERSTITIAL_ID" in
-              ca-app-pub-*/*)
-                FINAL_INTERSTITIAL_ID="$CLEAN_INTERSTITIAL_ID"
-                ;;
-              *)
-                echo "::warning::ADMOB_INTERSTITIAL_ID format invalid (expected ca-app-pub-xxx/yyy). Interstitial ads disabled in this build."
-                ;;
-            esac
-          else
-            echo "::warning::GitHub Secret ADMOB_INTERSTITIAL_ID is not set; Interstitial ads will not load in GitHub Release APK/AAB."
-          fi
-
-          printf "ADMOB_APP_ID=%s\nADMOB_NATIVE_ID=%s\nADMOB_INTERSTITIAL_ID=%s\n" \
-            "$FINAL_APP_ID" "$FINAL_NATIVE_ID" "$FINAL_INTERSTITIAL_ID" > .env
-          echo "AdMob environment written to .env"
+          printf "STARTIO_APP_ID=%s\n" "$FINAL_APP_ID" > .env
+          echo "Start.io environment written to .env"
 
       - name: Run full JVM unit & Robolectric test suite
         run: |

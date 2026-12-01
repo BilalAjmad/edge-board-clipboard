@@ -530,8 +530,8 @@ fun PrivacyPolicyDialog(
                     body = "Display Over Other Apps (SYSTEM_ALERT_WINDOW) is used strictly to show the floating edge handle and quick clipboard panel. Foreground Service & Notifications keep the quick edge handle responsive when enabled. Internet & Network State are used to load ads and open web links or searches when you tap them."
                 )
                 PrivacySection(
-                    heading = "3. Google AdMob Advertising",
-                    body = "SideLine Clip AI integrates Google AdMob using non-personalized ad requests (npa=1) so every clipboard and prompt tool remains 100% free. Google AdMob may process technical device signals and ad interaction metrics as governed by Google's Privacy Policy."
+                    heading = "3. Start.io Advertising",
+                    body = "SideLine Clip AI integrates Start.io ads so every clipboard and prompt tool remains 100% free. Start.io may process technical device signals and ad interaction metrics as governed by Start.io's Privacy Policy."
                 )
                 PrivacySection(
                     heading = "4. Your Control & Data Deletion",

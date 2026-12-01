@@ -18,7 +18,7 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    manifestPlaceholders["ADMOB_APP_ID"] = "ca-app-pub-3940256099942544~3347511713"
+    manifestPlaceholders["STARTIO_APP_ID"] = "YOUR_STARTIO_APP_ID"
   }
 
   signingConfigs {
@@ -109,7 +109,7 @@ dependencies {
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)
   // implementation(libs.androidx.work.runtime.ktx)
-  implementation(libs.play.services.ads)
+  implementation(libs.startio.sdk)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

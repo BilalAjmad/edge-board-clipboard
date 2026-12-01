@@ -10,7 +10,7 @@ import com.example.ClipApplication
 
 /**
  * Lightweight transparent trampoline Activity used strictly when a user actively interacts
- * with the floating Edge Panel and a preloaded AdMob InterstitialAd is ready to show.
+ * with the floating Edge Panel and a preloaded Start.io Interstitial Ad is ready to show.
  */
 class AdHostActivity : ComponentActivity() {
 
@@ -28,7 +28,7 @@ class AdHostActivity : ComponentActivity() {
             return
         }
 
-        // Safety guard: if AdMob SDK never invokes a callback within 4 seconds of launch, close cleanly
+        // Safety guard: if Start.io SDK never invokes a callback within 4 seconds of launch, close cleanly
         timeoutHandler.postDelayed(fallbackFinishRunnable, 4_000L)
 
         val shown = app.adManager.showLoadedInterstitialForHost(
