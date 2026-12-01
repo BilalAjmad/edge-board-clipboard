@@ -103,7 +103,7 @@ jobs:
           if [ -n "$CLEAN_APP_ID" ] && [ "$CLEAN_APP_ID" != "YOUR_STARTIO_APP_ID" ]; then
             FINAL_APP_ID="$CLEAN_APP_ID"
           else
-            echo "::warning::GitHub Secret STARTIO_APP_ID is not set; Start.io ads will remain inactive in this build until configured."
+            echo "Note: STARTIO_APP_ID secret is not set; Start.io ads remain inactive in this build until configured."
           fi
 
           printf "STARTIO_APP_ID=%s\n" "$FINAL_APP_ID" > .env

@@ -15,7 +15,7 @@ class ClipRepository(
     val unsyncedCount: Flow<Int> = clipDao.getUnsyncedCountFlow()
 
     suspend fun insert(text: String) {
-        val trimmed = text.trim()
+        val trimmed = text.trim().take(MAX_CLIP_LENGTH)
         if (trimmed.isBlank()) return
         val now = System.currentTimeMillis()
         val existingAny = clipDao.getClipByTextAny(trimmed)
@@ -101,13 +101,16 @@ class ClipRepository(
     }
 
     suspend fun updateCategory(id: Int, category: String) {
-        clipDao.updateCategory(id, category)
+        val safeCategory = category.trim().takeIf { it in ALLOWED_CATEGORIES } ?: "Text"
+        clipDao.updateCategory(id, safeCategory)
     }
 
     suspend fun updateClipText(id: Int, newText: String, categoryOverride: String? = null): Result<String> {
-        val trimmed = newText.trim()
+        val trimmed = newText.trim().take(MAX_CLIP_LENGTH)
         if (trimmed.isBlank()) return Result.failure(IllegalArgumentException("Clip text cannot be empty."))
-        val cat = categoryOverride?.takeIf { it.isNotBlank() && it != "Auto" } ?: autoDetectCategory(trimmed)
+        val cat = categoryOverride?.trim()
+            ?.takeIf { it in ALLOWED_CATEGORIES }
+            ?: autoDetectCategory(trimmed)
         val now = System.currentTimeMillis()
         val duplicate = clipDao.getClipByTextAny(trimmed)
 
@@ -220,27 +223,32 @@ class ClipRepository(
 
     private fun autoDetectCategory(text: String): String {
         val trimmed = text.trim()
-        val urlMatcher = Patterns.WEB_URL.matcher(trimmed)
-        if (urlMatcher.find() || trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("www.")) {
+        val sample = trimmed.take(2048)
+        val urlMatcher = Patterns.WEB_URL.matcher(sample)
+        if (urlMatcher.find() ||
+            sample.startsWith("http://", ignoreCase = true) ||
+            sample.startsWith("https://", ignoreCase = true) ||
+            sample.startsWith("www.", ignoreCase = true)
+        ) {
             return "Link"
         }
-        val emailMatcher = Patterns.EMAIL_ADDRESS.matcher(trimmed)
+        val emailMatcher = Patterns.EMAIL_ADDRESS.matcher(sample)
         if (emailMatcher.find()) {
             return "Email"
         }
-        val phoneMatcher = Patterns.PHONE.matcher(trimmed)
-        val digitCount = trimmed.count { it.isDigit() }
+        val phoneMatcher = Patterns.PHONE.matcher(sample.take(64))
+        val digitCount = sample.take(64).count { it.isDigit() }
         if (phoneMatcher.find() && digitCount in 7..15 && trimmed.length <= 25) {
             return "Phone"
         }
-        if (trimmed.contains("```") ||
+        if (sample.contains("```") ||
             (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
             (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
-            trimmed.contains("class ") || trimmed.contains("fun ") ||
-            trimmed.contains("val ") || trimmed.contains("var ") ||
-            trimmed.contains("function") || trimmed.contains("def ") ||
-            trimmed.contains("import ") || trimmed.contains("<html") ||
-            trimmed.contains("<?php")
+            sample.contains("class ") || sample.contains("fun ") ||
+            sample.contains("val ") || sample.contains("var ") ||
+            sample.contains("function") || sample.contains("def ") ||
+            sample.contains("import ") || sample.contains("<html") ||
+            sample.contains("<?php")
         ) {
             return "Code"
         }
@@ -248,5 +256,10 @@ class ClipRepository(
             return "Snippet"
         }
         return "Text"
+    }
+
+    companion object {
+        const val MAX_CLIP_LENGTH = 50_000
+        private val ALLOWED_CATEGORIES = setOf("Text", "Link", "Email", "Phone", "Code", "Snippet")
     }
 }

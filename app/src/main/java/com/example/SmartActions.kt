@@ -37,6 +37,8 @@ data class ClipboardCaptureResult(
     val capturedText: String? = null
 )
 
+private const val MAX_CLIPBOARD_CHARS = 50_000
+
 fun readSystemClipboardText(context: Context): String? {
     return try {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
@@ -45,7 +47,7 @@ fun readSystemClipboardText(context: Context): String? {
         val item = clipData.getItemAt(0) ?: return null
         val raw = item.text?.toString()?.takeIf { it.isNotBlank() }
             ?: item.coerceToText(context)?.toString()
-        raw?.trim()?.takeIf { it.isNotBlank() }
+        raw?.trim()?.take(MAX_CLIPBOARD_CHARS)?.takeIf { it.isNotBlank() }
     } catch (_: SecurityException) {
         null
     } catch (_: Throwable) {
@@ -67,7 +69,7 @@ suspend fun captureSystemClipboardToRepository(
         }
         val item = clipData.getItemAt(0) ?: return ClipboardCaptureResult(ClipboardCaptureStatus.EMPTY)
         val text = (item.text?.toString()?.takeIf { it.isNotBlank() }
-            ?: item.coerceToText(context)?.toString())?.trim()
+            ?: item.coerceToText(context)?.toString())?.trim()?.take(MAX_CLIPBOARD_CHARS)
         if (text.isNullOrBlank()) {
             ClipboardCaptureResult(ClipboardCaptureStatus.EMPTY)
         } else {
@@ -248,6 +250,7 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             val webUrl = "https://www.google.com/search?q=$query"
             try {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
                 context.startActivity(intent)
@@ -266,27 +269,31 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             }
         }
         "Open Link" -> {
-            val urlMatcher = Patterns.WEB_URL.matcher(text)
+            val urlMatcher = Patterns.WEB_URL.matcher(text.take(4096))
             if (urlMatcher.find()) {
-                val url = urlMatcher.group()
-                val fullUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) "https://$url" else url
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl)).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                }
-                try {
-                    context.startActivity(intent)
-                    SmartActionOutcome("Opening link...")
-                } catch (_: Exception) {
-                    SmartActionOutcome("No browser found to open link")
+                val safeUrl = sanitizeWebUrl(urlMatcher.group())
+                if (safeUrl == null) {
+                    SmartActionOutcome("Blocked unsafe or invalid link")
+                } else {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                        addCategory(Intent.CATEGORY_BROWSABLE)
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    try {
+                        context.startActivity(intent)
+                        SmartActionOutcome("Opening link...")
+                    } catch (_: Exception) {
+                        SmartActionOutcome("No browser found to open link")
+                    }
                 }
             } else {
                 SmartActionOutcome("No valid URL found in clip")
             }
         }
         "Email" -> {
-            val emailMatcher = Patterns.EMAIL_ADDRESS.matcher(text)
+            val emailMatcher = Patterns.EMAIL_ADDRESS.matcher(text.take(4096))
             if (emailMatcher.find()) {
-                val email = emailMatcher.group().trim()
+                val email = emailMatcher.group().trim().take(254)
                 val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", email, null)).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
@@ -301,9 +308,9 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             }
         }
         "Call" -> {
-            val phoneMatcher = Patterns.PHONE.matcher(text)
+            val phoneMatcher = Patterns.PHONE.matcher(text.take(512))
             val phone = (if (phoneMatcher.find()) phoneMatcher.group() else trimmed).trim()
-            val dialNumber = phone.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+            val dialNumber = phone.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }.take(32)
             if (dialNumber.isEmpty()) {
                 SmartActionOutcome("No dialable phone number found")
             } else {
@@ -334,6 +341,7 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
                 Intent.ACTION_VIEW,
                 Uri.parse("https://translate.google.com/?sl=auto&tl=en&text=${Uri.encode(trimmed.take(1500))}&op=translate")
             ).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             try {
@@ -388,13 +396,46 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
     }
 }
 
-fun cleanTrackingUrl(text: String): String {
-    val urlMatcher = Patterns.WEB_URL.matcher(text)
-    if (!urlMatcher.find()) return text
-    val rawUrl = urlMatcher.group()
-    val fullUrl = if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) "https://$rawUrl" else rawUrl
+fun sanitizeWebUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty() || trimmed.length > 2048) return null
+    if (trimmed.any { it.isISOControl() || it.isWhitespace() || it == '\\' }) return null
+
+    val schemeSeparatorIndex = trimmed.indexOf(':')
+    val slashIndex = trimmed.indexOf('/')
+    val candidate = when {
+        trimmed.contains("://") -> {
+            val scheme = trimmed.substringBefore("://").lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            scheme + "://" + trimmed.substringAfter("://")
+        }
+        schemeSeparatorIndex in 1..15 && (slashIndex == -1 || schemeSeparatorIndex < slashIndex) -> {
+            // Non-http/https scheme such as javascript:, file:, data:, intent:, content:
+            return null
+        }
+        else -> "https://$trimmed"
+    }
+
     return try {
-        val uri = Uri.parse(fullUrl)
+        val uri = Uri.parse(candidate)
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        if (!uri.isHierarchical) return null
+        if (!uri.userInfo.isNullOrEmpty()) return null
+        val host = uri.host?.trim() ?: return null
+        if (host.isEmpty() || !host.contains('.') || host.any { it.isWhitespace() }) return null
+        uri.buildUpon().scheme(scheme).build().toString()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+fun cleanTrackingUrl(text: String): String {
+    val urlMatcher = Patterns.WEB_URL.matcher(text.take(4096))
+    if (!urlMatcher.find()) return text
+    val safeUrl = sanitizeWebUrl(urlMatcher.group()) ?: return text
+    return try {
+        val uri = Uri.parse(safeUrl)
         if (!uri.isHierarchical) return text
         val builder = uri.buildUpon().clearQuery()
         val trackingKeys = setOf(

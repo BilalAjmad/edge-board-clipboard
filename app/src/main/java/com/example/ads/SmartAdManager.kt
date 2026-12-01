@@ -208,6 +208,8 @@ class SmartAdManager(context: Context) {
     private val nativeAdPool = LinkedHashMap<String, CachedNativeEntry>(8, 0.75f, true)
     private val nativeAdBuffer = ArrayDeque<CachedNativeEntry>()
 
+    private fun StartAppAd?.isAdReady(): Boolean = this?.state == Ad.AdState.READY
+
     init {
         registerConnectivityMonitor()
     }
@@ -306,7 +308,7 @@ class SmartAdManager(context: Context) {
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     val hasNet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     _isOnlineFlow.value = hasNet
-                    if (hasNet && (interstitialAd == null || interstitialAd?.isReady != true)) {
+                    if (hasNet && !interstitialAd.isAdReady()) {
                         preloadIfNeeded(lastLightAdTier)
                     }
                 }
@@ -332,7 +334,7 @@ class SmartAdManager(context: Context) {
         if ("robolectric" == Build.FINGERPRINT) return
         val appId = getConfiguredAppId()
         if (appId.isBlank()) {
-            Log.w(TAG, "STARTIO_APP_ID secret is not configured; skipping Start.io initialization.")
+            Log.w(TAG, "Start.io configuration pending; skipping SDK initialization.")
             return
         }
         if (isInitialized) {
@@ -344,7 +346,6 @@ class SmartAdManager(context: Context) {
             try {
                 StartAppAd.disableAutoInterstitial()
                 StartAppSDK.initParams(appContext, appId)
-                    .setReturnAdsEnabled(false)
                     .setCallback {
                         preloadIfNeeded(lastLightAdTier)
                     }
@@ -361,7 +362,7 @@ class SmartAdManager(context: Context) {
         if ("robolectric" == Build.FINGERPRINT) return
         val appId = getConfiguredAppId()
         if (appId.isBlank()) return
-        if (interstitialAd?.isReady == true || isLoadingAd || !isNetworkAvailable()) return
+        if (interstitialAd.isAdReady() || isLoadingAd || !isNetworkAvailable()) return
 
         isLoadingAd = true
         mainScope.launch {
@@ -402,7 +403,7 @@ class SmartAdManager(context: Context) {
         retryJob?.cancel()
         retryJob = ioScope.launch {
             delay(delayMs)
-            if (interstitialAd?.isReady != true && isNetworkAvailable()) {
+            if (!interstitialAd.isAdReady() && isNetworkAvailable()) {
                 preloadIfNeeded(lastLightAdTier)
             }
         }
@@ -431,7 +432,7 @@ class SmartAdManager(context: Context) {
         val now = System.currentTimeMillis()
         val lastShown = prefs.getLong(KEY_LAST_SHOWN_AT, 0L)
         val online = isNetworkAvailable()
-        val adToShow = interstitialAd?.takeIf { it.isReady }
+        val adToShow = interstitialAd?.takeIf { it.isAdReady() }
 
         if ("robolectric" != Build.FINGERPRINT &&
             online &&
@@ -485,7 +486,7 @@ class SmartAdManager(context: Context) {
         if (ad === interstitialAd) {
             interstitialAd = null
         }
-        if (ad == null || !ad.isReady || activity.isFinishing || activity.isDestroyed) {
+        if (ad == null || !ad.isAdReady() || activity.isFinishing || activity.isDestroyed) {
             preloadIfNeeded(lastLightAdTier)
             return false
         }
@@ -579,7 +580,7 @@ class SmartAdManager(context: Context) {
 
         val now = System.currentTimeMillis()
         val lastShown = prefs.getLong(KEY_LAST_SHOWN_AT, 0L)
-        val adToShow = interstitialAd?.takeIf { it.isReady } ?: run {
+        val adToShow = interstitialAd?.takeIf { it.isAdReady() } ?: run {
             preloadIfNeeded(isLightAdTier)
             return false
         }
@@ -713,7 +714,7 @@ fun NativeClipAdCard(
     val startIoAppId = remember {
         adManager.getConfiguredAppId().also { resolved ->
             if (resolved.isBlank()) {
-                Log.w("NativeClipAdCard", "STARTIO_APP_ID secret is not configured; native ad skipped.")
+                Log.w("NativeClipAdCard", "Start.io configuration pending; native ad skipped.")
             }
         }
     }
@@ -755,8 +756,8 @@ fun NativeClipAdCard(
                 .setImageSize(NativeAdPreferences.NativeAdBitmapSize.SIZE340X340)
 
             val startAppNativeAd = StartAppNativeAd(loaderContext)
+            startAppNativeAd.setPreferences(nativePrefs)
             startAppNativeAd.loadAd(
-                nativePrefs,
                 object : AdEventListener {
                     override fun onReceiveAd(ad: Ad) {
                         val adsList = startAppNativeAd.nativeAds

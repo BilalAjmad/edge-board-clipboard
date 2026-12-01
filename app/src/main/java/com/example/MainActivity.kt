@@ -848,7 +848,9 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
+        val isExternalShare = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_PROCESS_TEXT
+        val launchedFromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!isExternalShare && !launchedFromHistory && intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
             openSettingsRequest.value = true
             intent.removeExtra(EXTRA_OPEN_SETTINGS)
         }
@@ -856,7 +858,7 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
             Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
             else -> null
-        }?.trim()
+        }?.trim()?.take(50_000)
         if (!incomingText.isNullOrBlank()) {
             val app = application as ClipApplication
             lifecycleScope.launch(Dispatchers.IO) {

@@ -175,6 +175,15 @@ class ExampleRobolectricTest {
         val linksOutcome = handleSmartAction(context, "Extract Links", "Visit https://example.com and https://android.com")
         assertTrue(linksOutcome.copiedText?.contains("https://example.com") == true)
         assertTrue(linksOutcome.copiedText?.contains("https://android.com") == true)
+
+        assertEquals("https://example.com/path", sanitizeWebUrl("example.com/path"))
+        assertEquals("http://example.com", sanitizeWebUrl("HTTP://example.com"))
+        assertEquals(null, sanitizeWebUrl("javascript:alert(1)"))
+        assertEquals(null, sanitizeWebUrl("file:///etc/passwd"))
+        assertEquals(null, sanitizeWebUrl("content://com.example/secret"))
+        assertEquals(null, sanitizeWebUrl("intent://scan/#Intent;end"))
+        assertEquals(null, sanitizeWebUrl("https://trusted.com@evil.com/login"))
+        assertEquals("Blocked unsafe or invalid link", handleSmartAction(context, "Open Link", "https://trusted.com@evil.com/login").message)
     }
 
     @Test
