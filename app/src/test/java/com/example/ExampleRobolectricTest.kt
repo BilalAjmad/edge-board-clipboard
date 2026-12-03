@@ -650,4 +650,43 @@ class ExampleRobolectricTest {
         repository.saveCustomTemplate(title = "Valid title", category = "Notes", description = "", templateText = "   ")
         assertEquals(0, db.promptTemplateDao().getActiveTemplateCountSync())
     }
+
+    @Test
+    fun settingsUpdatesCard_displaysVersionAndStoreActions() {
+        assertEquals(
+            "market://details?id=com.aistudio.clipboardmanager.plmwqx",
+            StoreUpdateHelper.buildMarketUri("com.aistudio.clipboardmanager.plmwqx")
+        )
+        assertEquals(
+            "https://apkpure.com/p/com.aistudio.clipboardmanager.plmwqx",
+            StoreUpdateHelper.buildApkpureWebUrl("com.aistudio.clipboardmanager.plmwqx")
+        )
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("settings_updates_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("check_store_updates_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("open_apkpure_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_done_button").assertIsDisplayed().performClick()
+    }
+
+    @Test
+    fun prefsManager_persistsOverlayEnabledAcrossInstances() {
+        val prefs = (context.applicationContext as ClipApplication).prefsManager
+        val initial = prefs.isOverlayEnabled.value
+        try {
+            prefs.setOverlayEnabled(false)
+            assertFalse(prefs.isOverlayEnabled.value)
+
+            val freshPrefs = PrefsManager(context)
+            assertFalse(freshPrefs.isOverlayEnabled.value)
+
+            freshPrefs.setOverlayEnabled(true)
+            assertTrue(PrefsManager(context).isOverlayEnabled.value)
+        } finally {
+            prefs.setOverlayEnabled(initial)
+        }
+    }
 }

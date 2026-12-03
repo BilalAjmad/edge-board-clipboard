@@ -1,42 +1,40 @@
-# SideLine Clip AI — Ultra-Simple Publishing Guide ($0 Cost)
+# SideLine Clip AI — Publishing & Update Guide
 
-Your repository (`edge-board-clipboard`) is **Private**, which keeps your code safe and unlocks 1-click keystore generation on GitHub.
-
----
-
-## Step 1: 1-Click Keystore Creation (Zero Commands Needed)
-1. Open your GitHub repo → click the **Actions** tab.
-2. On the left, click **Create Store Keystore (Private Repo Only)** → click **Run workflow**.
-3. Wait ~20 seconds, open the completed run, scroll down to **Artifacts**, and download **`keystore-bundle`**.
-4. Open **`SECRETS_TO_PASTE.txt`** inside the zip (and save **`sideline-release.jks`** safely on your Google Drive/PC!).
+## Current Release
+- **Version:** `1.2` (`versionCode = 3`)
+- **Package ID:** `com.aistudio.clipboardmanager.plmwqx`
+- **What's New Text:** Saved in `store-assets/whats-new.txt`
 
 ---
 
-## Step 2: Paste 7 Secrets in GitHub (One-Time Setup)
-In your GitHub repo (seen in your screenshot left menu: **Settings → Secrets and variables → Actions → New repository secret**), add:
-
-- From **`SECRETS_TO_PASTE.txt`**:
-  - `RELEASE_KEYSTORE_BASE64`
-  - `RELEASE_KEYSTORE_PASSWORD`
-  - `RELEASE_KEY_ALIAS` (`sideline`)
-  - `RELEASE_KEY_PASSWORD`
-- From your **Google AdMob** account:
-  - `ADMOB_APP_ID` (`ca-app-pub-...~...`)
-  - `ADMOB_NATIVE_ID` (`ca-app-pub-.../...`)
-  - `ADMOB_INTERSTITIAL_ID` (`ca-app-pub-.../...`)
-
-Then go to **Actions → Build SideLine Clip AI APK & AAB → Run workflow** (or push any update) and download **`SideLineClipAI-release.apk`** from **Releases → Latest** (or from Artifacts).
+## Step 1: One-Time Keystore Setup (GitHub Private Repo)
+1. Open your GitHub repository → **Actions** tab.
+2. Run **Create Store Keystore (Private Repo Only)** once and download **`keystore-bundle`**.
+3. Save `sideline-release.jks` safely (never lose this keystore—APKPure and Play Store require the exact same signing key for all future updates).
 
 ---
 
-## Step 3: Free ($0) Privacy Policy URL (Because Private Repos Charge for Pages)
-Do NOT upgrade GitHub! Pick either **$0** method:
-- **Method A (Fastest — Google Sites, 1 minute):** Go to `sites.google.com`, paste the Privacy Policy text from `docs/privacy-policy.html` (or the app's **About & Privacy** screen), click **Publish**, and copy that free `https://sites.google.com/...` URL.
-- **Method B (Free Public Repo on GitHub):** Create a new **Public** repo (e.g. `sideline-privacy`), upload `docs/privacy-policy.html` renamed to `index.html`, and enable **Settings → Pages** there for **$0**.
+## Step 2: GitHub Actions Secrets
+In **Settings → Secrets and variables → Actions**, verify these secrets are set:
+- `RELEASE_KEYSTORE_BASE64`
+- `RELEASE_KEYSTORE_PASSWORD`
+- `RELEASE_KEY_ALIAS`
+- `RELEASE_KEY_PASSWORD`
+- `STARTIO_APP_ID` (your live Start.io App ID)
 
 ---
 
-## Step 4: Publish Free & Serve AdMob Ads Everywhere
-1. **Samsung Galaxy Store ($0 fee):** Upload **`SideLineClipAI-release.apk`** at `seller.samsungapps.com` with your free Privacy Policy URL.
-2. **Link in Google AdMob:** Once live on Samsung Galaxy Store, go to **AdMob → Apps → SideLine Clip AI → App settings → App stores → Link Samsung Galaxy Store**. When AdMob marks it **"Ready"**, live ads turn on automatically.
-3. **Upload the Exact Same APK to Uptodown & Softonic:** Submit that same **`SideLineClipAI-release.apk`** (`com.aistudio.clipboardmanager.plmwqx`) to **Uptodown**, **Softonic**, and **Xiaomi GetApps**—every download shares the exact same live AdMob ads into your AdMob account.
+## Step 3: Run the Release Workflow for v1.2 APK & AAB
+1. Push your updated code to GitHub (or open **Actions → Build SideLine Clip AI APK & AAB → Run workflow**).
+2. Download the signed outputs from **Releases (`v1.2` / `latest`)** or **Workflow Artifacts (`SideLineClipAI-Update-Bundle-v1.2`)**:
+   - `SideLineClipAI-v1.2-release.apk` (for APKPure & direct APK updates)
+   - `SideLineClipAI-v1.2-release.aab` (for Google Play / APKPure AAB upload)
+   - `whats-new.txt` (ready to paste into APKPure's **What's New** field)
+
+---
+
+## Step 4: Upload Update to APKPure & Stores
+1. Open APKPure Developer Console → select **SideLine Clip AI** (`com.aistudio.clipboardmanager.plmwqx`) → **Upload New Version**.
+2. Upload **`SideLineClipAI-v1.2-release.aab`** or **`SideLineClipAI-v1.2-release.apk`** (`versionCode 3` cleanly upgrades users on `1.1`).
+3. Paste the text from `store-assets/whats-new.txt` into the **What's New / Update Notes** box and submit.
+4. Keep your Privacy Policy URL (`docs/privacy-policy.html`) linked on store listings so live Start.io fill remains active.

@@ -1,0 +1,6 @@
+What's New in SideLine Clip AI v1.2 (Build 3):
+• Floating edge handle pause state now saves cleanly across restarts and screen rotation
+• Improved Start.io native & interstitial ad loading stability and cooldown accuracy
+• Enhanced prompt variable substitution for custom templates
+• Faster pause/resume lifecycle cleanup and lower memory overhead
+• Added APKPure & app store update check shortcuts in Settings

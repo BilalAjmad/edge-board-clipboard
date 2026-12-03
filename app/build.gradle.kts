@@ -14,8 +14,8 @@ android {
     applicationId = "com.aistudio.clipboardmanager.plmwqx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 3
+    versionName = "1.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["STARTIO_APP_ID"] = "YOUR_STARTIO_APP_ID"

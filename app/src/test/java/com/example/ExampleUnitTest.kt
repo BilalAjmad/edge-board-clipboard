@@ -106,11 +106,21 @@ class ExampleUnitTest {
 
     @Test
     fun templateVariables_extractAndFillWorkCorrectly() {
-        val template = "Act as {role} and explain {topic} in {tone} tone."
+        val template = "Act as {role} and explain { topic } in {tone} tone."
         assertEquals(listOf("role", "topic", "tone"), com.example.ui.extractTemplateVariables(template))
         assertEquals(
-            "Act as Architect and explain SideLine Clip AI in clear tone.",
-            com.example.ui.fillTemplateVariables(template, mapOf("role" to "Architect", "topic" to "SideLine Clip AI", "tone" to "clear"))
+            "Act as {topic} and explain SideLine Clip AI in clear tone.",
+            com.example.ui.fillTemplateVariables(
+                template,
+                mapOf("role" to "{topic}", "topic" to "SideLine Clip AI", "tone" to "clear")
+            )
+        )
+        assertEquals(
+            "Act as Architect and explain { topic } in {tone} tone.",
+            com.example.ui.fillTemplateVariables(
+                template,
+                mapOf("role" to "Architect", "topic" to "  ")
+            )
         )
     }
 
@@ -120,5 +130,23 @@ class ExampleUnitTest {
         assertEquals(0, countWordsFast("   \n\t  "))
         assertEquals(1, countWordsFast("  hello  "))
         assertEquals(4, countWordsFast("  one\ttwo\nthree   four "))
+    }
+
+    @Test
+    fun storeUpdateHelper_resolvesInstallerLabels() {
+        assertEquals("APKPure", StoreUpdateHelper.resolveInstallerLabel(StoreUpdateHelper.APKPURE_PACKAGE))
+        assertEquals("Google Play", StoreUpdateHelper.resolveInstallerLabel(StoreUpdateHelper.GOOGLE_PLAY_PACKAGE))
+        assertEquals("Direct APK Install", StoreUpdateHelper.resolveInstallerLabel(null))
+        assertEquals("Direct APK Install", StoreUpdateHelper.resolveInstallerLabel("   "))
+        assertEquals("com.custom.store", StoreUpdateHelper.resolveInstallerLabel("com.custom.store"))
+    }
+
+    @Test
+    fun smartAdPolicy_detectsNoFillResponses() {
+        assertTrue(com.example.ads.SmartAdPolicy.isNoFillResponse("NO FILL"))
+        assertTrue(com.example.ads.SmartAdPolicy.isNoFillResponse("no_fill_error"))
+        assertTrue(com.example.ads.SmartAdPolicy.isNoFillResponse("Empty Response"))
+        assertFalse(com.example.ads.SmartAdPolicy.isNoFillResponse("Network timeout"))
+        assertFalse(com.example.ads.SmartAdPolicy.isNoFillResponse(null))
     }
 }

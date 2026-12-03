@@ -14,4 +14,12 @@
     <string name="settings_privacy_summary">All clipboard items and custom prompt templates are stored locally on your device. Start.io ads keep every tool unlocked for free.</string>
     <string name="privacy_policy_title">Privacy Policy</string>
     <string name="read_privacy_policy">Read Full Privacy Policy</string>
+    <string name="settings_updates_title">App Updates &amp; Store</string>
+    <string name="settings_updates_summary">Keep SideLine Clip AI updated from APKPure or your app store so new releases and live ad fill stay active automatically.</string>
+    <string name="check_updates_button">Check Updates</string>
+    <string name="open_apkpure_button">Open on APKPure</string>
+    <string name="native_ad_badge">Ad</string>
+    <string name="native_ad_compact_subtitle">Ad · %1$s</string>
+    <string name="native_ad_cta_install">Install</string>
+    <string name="native_ad_rating_suffix">%1$s · %2$.1f ★</string>
 </resources>

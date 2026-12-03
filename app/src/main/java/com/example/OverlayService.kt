@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.app.NotificationCompat
+import androidx.core.graphics.toColorInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.theme.MyApplicationTheme
@@ -73,7 +74,7 @@ class OverlayService : Service() {
     @Volatile
     private var lastCapturedClipText: String? = null
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (isPanelOpen && panelOverlayView?.rootView?.hasWindowFocus() == true) {
+        if (isPanelOpen && !isClosingPanel && panelOverlayView?.rootView?.hasWindowFocus() == true) {
             captureClipboardInBackground()
         }
     }
@@ -88,31 +89,28 @@ class OverlayService : Service() {
         return START_STICKY
     }
 
-    @Suppress("DEPRECATION")
     private fun checkOverlayPermission(): Boolean {
         if ("robolectric" == Build.FINGERPRINT) return true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return try {
-                val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    appOps.unsafeCheckOpNoThrow(
-                        AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
-                        Process.myUid(),
-                        packageName
-                    )
-                } else {
-                    appOps.checkOpNoThrow(
-                        AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
-                        Process.myUid(),
-                        packageName
-                    )
-                }
-                mode == AppOpsManager.MODE_ALLOWED
-            } catch (_: Exception) {
-                false
+        return try {
+            val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                    Process.myUid(),
+                    packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                    Process.myUid(),
+                    packageName
+                )
             }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
         }
-        return true
     }
 
     override fun onCreate() {
@@ -235,7 +233,13 @@ class OverlayService : Service() {
         }
         handleParams = params
 
-        handleViewContainer = FrameLayout(this).apply {
+        handleViewContainer = object : FrameLayout(this) {
+            override fun performClick(): Boolean {
+                super.performClick()
+                togglePanel()
+                return true
+            }
+        }.apply {
             contentDescription = "Open SideLine Clip AI panel"
             addView(
                 handleView,
@@ -256,9 +260,9 @@ class OverlayService : Service() {
                     .coerceAtLeast(dpToPx(48f))
                 params.y = clampHandleY(params.y)
                 try {
-                    handleDrawable.setColor(Color.parseColor(colorStr))
+                    handleDrawable.setColor(colorStr.toColorInt())
                 } catch (_: Exception) {
-                    handleDrawable.setColor(Color.parseColor("#3B5BDB"))
+                    handleDrawable.setColor("#3B5BDB".toColorInt())
                 }
                 if (handleViewContainer?.parent != null) {
                     try {
@@ -275,7 +279,7 @@ class OverlayService : Service() {
         var isMoved = false
         val touchSlop = dpToPx(8f)
 
-        handleViewContainer?.setOnTouchListener { _, event ->
+        handleViewContainer?.setOnTouchListener { view, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialY = params.y
@@ -299,7 +303,7 @@ class OverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!isMoved) {
-                        togglePanel()
+                        view.performClick()
                     } else {
                         prefs.setHandleYOffset(params.y)
                     }

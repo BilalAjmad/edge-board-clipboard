@@ -95,6 +95,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -256,11 +257,11 @@ class MainActivity : ComponentActivity() {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     val newHasPermission = checkOverlayPermission(this@MainActivity)
-                    app.adManager.maybeShowPendingInterstitial(
+                    app.adManager.onForegroundResume(
                         activity = this@MainActivity,
                         isLightAdTier = isLightAdTier
                     )
-                    if (!hasPermission && newHasPermission && !OverlayService.isRunning.value) {
+                    if (!hasPermission && newHasPermission && prefs.isOverlayEnabled.value && !OverlayService.isRunning.value) {
                         startOverlayService()
                     } else if (!newHasPermission && OverlayService.isRunning.value) {
                         stopService(Intent(this@MainActivity, OverlayService::class.java))
@@ -273,7 +274,7 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(Unit) {
-            if (hasPermission && !OverlayService.isRunning.value) {
+            if (hasPermission && prefs.isOverlayEnabled.value && !OverlayService.isRunning.value) {
                 startOverlayService()
             }
             delay(750L)
@@ -346,13 +347,16 @@ class MainActivity : ComponentActivity() {
                                 onClick = {
                                     if (hasPermission) {
                                         if (isServiceRunning) {
+                                            prefs.setOverlayEnabled(false)
                                             stopService(Intent(this@MainActivity, OverlayService::class.java))
                                             showFeedback("Edge handle paused")
                                         } else {
+                                            prefs.setOverlayEnabled(true)
                                             startOverlayService()
                                             showFeedback("Edge handle started")
                                         }
                                     } else {
+                                        prefs.setOverlayEnabled(true)
                                         requestOverlayPermission()
                                     }
                                 },
@@ -890,6 +894,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        clipboardReadJob?.cancel()
+        clipboardReadJob = null
         try {
             clipboardManager?.removePrimaryClipChangedListener(clipChangedListener)
         } catch (_: Exception) {
@@ -903,40 +909,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun checkOverlayPermission(context: Context): Boolean {
         if ("robolectric" == Build.FINGERPRINT) return true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return try {
-                val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    appOps.unsafeCheckOpNoThrow(
-                        AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
-                        Process.myUid(),
-                        context.packageName
-                    )
-                } else {
-                    appOps.checkOpNoThrow(
-                        AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
-                        Process.myUid(),
-                        context.packageName
-                    )
-                }
-                mode == AppOpsManager.MODE_ALLOWED
-            } catch (_: Exception) {
-                false
+        return try {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                    Process.myUid(),
+                    context.packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                    Process.myUid(),
+                    context.packageName
+                )
             }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
         }
-        return true
     }
 
     private fun requestOverlayPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to start overlay permission intent: ${e.message}")
-            }
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:$packageName".toUri()))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start overlay permission intent: ${e.message}")
         }
     }
 

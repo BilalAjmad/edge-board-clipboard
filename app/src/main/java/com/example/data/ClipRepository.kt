@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.util.Patterns
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import java.util.UUID
@@ -221,7 +222,7 @@ class ClipRepository(
             } catch (_: Exception) {
             }
         }
-        prefs.edit().putBoolean("migrated_to_room_v1", true).apply()
+        prefs.edit { putBoolean("migrated_to_room_v1", true) }
     }
 
     private fun autoDetectCategory(text: String): String {

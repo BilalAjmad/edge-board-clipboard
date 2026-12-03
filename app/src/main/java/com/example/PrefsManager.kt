@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import androidx.core.graphics.toColorInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +43,9 @@ class PrefsManager(context: Context) {
     )
     val hasContinued: StateFlow<Boolean> = _hasContinued.asStateFlow()
 
+    private val _isOverlayEnabled = MutableStateFlow(prefs.getBoolean("overlay_enabled", true))
+    val isOverlayEnabled: StateFlow<Boolean> = _isOverlayEnabled.asStateFlow()
+
     fun setHandleWidth(width: Int) {
         val clamped = width.coerceIn(2, 24)
         prefs.edit { putInt("handle_width", clamped) }
@@ -64,7 +68,7 @@ class PrefsManager(context: Context) {
         val trimmed = raw?.trim().orEmpty()
         return try {
             if (trimmed.startsWith("#")) {
-                android.graphics.Color.parseColor(trimmed)
+                trimmed.toColorInt()
                 trimmed
             } else {
                 "#10B981"
@@ -90,6 +94,11 @@ class PrefsManager(context: Context) {
             remove("guest_mode_accepted")
         }
         _hasContinued.value = accepted
+    }
+
+    fun setOverlayEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean("overlay_enabled", enabled) }
+        _isOverlayEnabled.value = enabled
     }
 
     fun cycleThemeMode(): AppThemeMode {

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Patterns
+import androidx.core.net.toUri
 import com.example.data.ClipRepository
 import org.json.JSONArray
 import org.json.JSONObject
@@ -296,7 +297,7 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             val query = Uri.encode(trimmed.take(1500))
             val webUrl = "https://www.google.com/search?q=$query"
             try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+                val intent = Intent(Intent.ACTION_VIEW, webUrl.toUri()).apply {
                     addCategory(Intent.CATEGORY_BROWSABLE)
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
@@ -322,7 +323,7 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
                 if (safeUrl == null) {
                     SmartActionOutcome("Blocked unsafe or invalid link")
                 } else {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                    val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
                         addCategory(Intent.CATEGORY_BROWSABLE)
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK
                     }
@@ -373,7 +374,7 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             }
         }
         "Map" -> {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(trimmed.take(500))}")).apply {
+            val intent = Intent(Intent.ACTION_VIEW, "geo:0,0?q=${Uri.encode(trimmed.take(500))}".toUri()).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             try {
@@ -386,7 +387,7 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
         "Translate" -> {
             val intent = Intent(
                 Intent.ACTION_VIEW,
-                Uri.parse("https://translate.google.com/?sl=auto&tl=en&text=${Uri.encode(trimmed.take(1500))}&op=translate")
+                "https://translate.google.com/?sl=auto&tl=en&text=${Uri.encode(trimmed.take(1500))}&op=translate".toUri()
             ).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -464,7 +465,7 @@ fun sanitizeWebUrl(rawUrl: String): String? {
     }
 
     return try {
-        val uri = Uri.parse(candidate)
+        val uri = candidate.toUri()
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme != "http" && scheme != "https") return null
         if (!uri.isHierarchical) return null
@@ -482,7 +483,7 @@ fun cleanTrackingUrl(text: String): String {
     if (!urlMatcher.find()) return text
     val safeUrl = sanitizeWebUrl(urlMatcher.group()) ?: return text
     return try {
-        val uri = Uri.parse(safeUrl)
+        val uri = safeUrl.toUri()
         if (!uri.isHierarchical) return text
         val builder = uri.buildUpon().clearQuery()
         val trackingKeys = setOf(

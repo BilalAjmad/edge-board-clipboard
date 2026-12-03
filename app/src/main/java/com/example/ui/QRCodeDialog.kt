@@ -10,6 +10,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.core.graphics.createBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -157,10 +158,11 @@ fun QRCodeDialog(
                         .padding(12.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val currentQrBitmap = qrBitmap
                     when {
-                        qrBitmap != null -> {
+                        currentQrBitmap != null -> {
                             Image(
-                                bitmap = qrBitmap!!.asImageBitmap(),
+                                bitmap = currentQrBitmap.asImageBitmap(),
                                 contentDescription = "Generated QR Code",
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -199,10 +201,10 @@ fun QRCodeDialog(
                     )
                 }
 
-                if (statusMessage != null) {
+                statusMessage?.let { currentStatus ->
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = statusMessage!!,
+                        text = currentStatus,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center
@@ -328,7 +330,7 @@ private fun generateQrBitmap(text: String, sizePx: Int): Bitmap? {
                 pixels[offset + x] = if (bitMatrix.get(x, y)) AndroidColor.BLACK else AndroidColor.WHITE
             }
         }
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(width, height)
         bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
         bitmap
     } catch (e: Exception) {

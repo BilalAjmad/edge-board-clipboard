@@ -66,6 +66,9 @@ class AdHostActivity : ComponentActivity() {
 
     override fun onDestroy() {
         timeoutHandler.removeCallbacks(fallbackFinishRunnable)
+        if (!isShowingAd) {
+            (application as? ClipApplication)?.adManager?.clearUnusedHostInterstitial()
+        }
         super.onDestroy()
     }
 

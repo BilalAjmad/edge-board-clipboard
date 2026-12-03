@@ -119,13 +119,11 @@ fun extractTemplateVariables(templateText: String): List<String> {
 }
 
 fun fillTemplateVariables(templateText: String, values: Map<String, String>): String {
-    var result = templateText
-    for ((key, value) in values) {
-        if (value.isNotBlank()) {
-            result = result.replace("{$key}", value.trim())
-        }
+    return TEMPLATE_VAR_REGEX.replace(templateText) { matchResult ->
+        val key = matchResult.groupValues[1].trim()
+        val replacement = values[key]?.trim()
+        if (!replacement.isNullOrEmpty()) replacement else matchResult.value
     }
-    return result
 }
 
 @Composable
@@ -439,8 +437,7 @@ fun PromptTemplatesDialog(
             )
         }
 
-        if (templateForVariables != null) {
-            val target = templateForVariables!!
+        templateForVariables?.let { target ->
             FillTemplateVariablesOverlay(
                 template = target,
                 onDismiss = { templateForVariables = null },
