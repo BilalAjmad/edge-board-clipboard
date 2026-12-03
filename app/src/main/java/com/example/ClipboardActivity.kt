@@ -103,6 +103,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -181,6 +182,7 @@ fun ClipboardPanel(
     }
 
     LaunchedEffect(Unit) {
+        delay(350L)
         app.adManager.initializeInBackground(isLightAdTier)
     }
 
@@ -447,6 +449,12 @@ fun ClipboardPanel(
                                     when (row) {
                                         is ClipboardFeedRow.ClipRow -> "clip_${row.clip.id}"
                                         is ClipboardFeedRow.InlineAdRow -> "ad_${row.slotIndex}"
+                                    }
+                                },
+                                contentType = { row ->
+                                    when (row) {
+                                        is ClipboardFeedRow.ClipRow -> "clip_row"
+                                        is ClipboardFeedRow.InlineAdRow -> "ad_row"
                                     }
                                 }
                             ) { row ->
@@ -792,6 +800,11 @@ fun SwipeToDeleteClipContainer(
         enableDismissFromStartToEnd = true,
         enableDismissFromEndToStart = true,
         backgroundContent = {
+            if (dismissState.dismissDirection == SwipeToDismissBoxValue.Settled &&
+                dismissState.targetValue == SwipeToDismissBoxValue.Settled
+            ) {
+                return@SwipeToDismissBox
+            }
             val isArmed = dismissState.targetValue != SwipeToDismissBoxValue.Settled
             val bgColor by animateColorAsState(
                 targetValue = if (isArmed) {
@@ -919,6 +932,10 @@ fun YoutubeStyleUndoBar(
     }
 }
 
+private val clipCardDateFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("h:mm a • MMM dd", Locale.getDefault())
+}
+
 @Composable
 fun ClipItemCard(
     modifier: Modifier = Modifier,
@@ -932,12 +949,12 @@ fun ClipItemCard(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var showMoreToolsMenu by remember { mutableStateOf(false) }
-    val formatter = remember { SimpleDateFormat("h:mm a • MMM dd", Locale.getDefault()) }
+    val formattedTimestamp = remember(item.timestamp) {
+        clipCardDateFormatter.get()?.format(Date(item.timestamp)).orEmpty()
+    }
     val haptic = LocalHapticFeedback.current
     val hasCodeBlock = remember(item.text) { item.text.contains("```") }
-    val wordCount = remember(item.text) {
-        if (item.text.isBlank()) 0 else item.text.trim().split("\\s+".toRegex()).size
-    }
+    val wordCount = remember(item.text) { countWordsFast(item.text) }
 
     val cardBg = if (item.isPinned) {
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
@@ -983,7 +1000,7 @@ fun ClipItemCard(
                     )
                 }
                 Text(
-                    text = formatter.format(Date(item.timestamp)),
+                    text = formattedTimestamp,
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                 )
@@ -1349,6 +1366,17 @@ fun SettingsPanel(
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent().changes.forEach { it.consume() }
+                        }
+                    }
+                }
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()

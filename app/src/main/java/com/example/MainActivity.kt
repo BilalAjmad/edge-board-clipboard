@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, isNewLaunch = savedInstanceState == null)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -273,10 +273,11 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(Unit) {
-            app.adManager.initializeInBackground(isLightAdTier)
             if (hasPermission && !OverlayService.isRunning.value) {
                 startOverlayService()
             }
+            delay(750L)
+            app.adManager.initializeInBackground(isLightAdTier)
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
@@ -626,6 +627,12 @@ class MainActivity : ComponentActivity() {
                                             is ClipboardFeedRow.ClipRow -> "clip_${row.clip.id}"
                                             is ClipboardFeedRow.InlineAdRow -> "ad_${row.slotIndex}"
                                         }
+                                    },
+                                    contentType = { row ->
+                                        when (row) {
+                                            is ClipboardFeedRow.ClipRow -> "clip_row"
+                                            is ClipboardFeedRow.InlineAdRow -> "ad_row"
+                                        }
                                     }
                                 ) { row ->
                                     when (row) {
@@ -843,11 +850,11 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, isNewLaunch = true)
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
-        if (intent == null) return
+    private fun handleIncomingIntent(intent: Intent?, isNewLaunch: Boolean) {
+        if (intent == null || !isNewLaunch) return
         val isExternalShare = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_PROCESS_TEXT
         val launchedFromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
         if (!isExternalShare && !launchedFromHistory && intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
@@ -862,8 +869,8 @@ class MainActivity : ComponentActivity() {
         if (!incomingText.isNullOrBlank()) {
             val app = application as ClipApplication
             lifecycleScope.launch(Dispatchers.IO) {
-                app.repository.insert(incomingText)
-                pendingFeedbackMessage.value = "Saved to SideLine Clip AI"
+                runCatching { app.repository.insert(incomingText) }
+                    .onSuccess { pendingFeedbackMessage.value = "Saved to SideLine Clip AI" }
             }
         }
     }

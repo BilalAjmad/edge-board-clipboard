@@ -624,4 +624,30 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("privacy_policy_dialog").assertDoesNotExist()
         composeTestRule.onNodeWithTag("settings_done_button").assertIsDisplayed().performClick()
     }
+
+    @Test
+    fun prefsManager_clampsHandleDimensionsAndSanitizesColors() {
+        val prefs = PrefsManager(context)
+        prefs.setHandleWidth(500)
+        assertEquals(24, prefs.handleWidth.value)
+        prefs.setHandleWidth(-5)
+        assertEquals(2, prefs.handleWidth.value)
+
+        prefs.setHandleHeightPercent(2.0f)
+        assertEquals(0.55f, prefs.handleHeightPercent.value, 0.0001f)
+        prefs.setHandleHeightPercent(0.0f)
+        assertEquals(0.05f, prefs.handleHeightPercent.value, 0.0001f)
+
+        prefs.setHandleColor("not-a-color")
+        assertEquals("#10B981", prefs.handleColor.value)
+        prefs.setHandleColor("#3B5BDB")
+        assertEquals("#3B5BDB", prefs.handleColor.value)
+    }
+
+    @Test
+    fun repository_ignoresBlankCustomTemplates() = runBlocking {
+        repository.saveCustomTemplate(title = "   ", category = "Notes", description = "", templateText = "Valid body")
+        repository.saveCustomTemplate(title = "Valid title", category = "Notes", description = "", templateText = "   ")
+        assertEquals(0, db.promptTemplateDao().getActiveTemplateCountSync())
+    }
 }

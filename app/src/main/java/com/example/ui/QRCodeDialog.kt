@@ -29,13 +29,16 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -75,7 +79,18 @@ fun QRCodeDialog(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val qrBitmap = remember(text) { generateQrBitmap(text, 600) }
+    var isGeneratingQr by remember(text) { mutableStateOf(text.isNotBlank()) }
+    val qrBitmap by produceState<Bitmap?>(initialValue = null, key1 = text) {
+        isGeneratingQr = text.isNotBlank()
+        value = if (text.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                generateQrBitmap(text, 600)
+            }
+        }
+        isGeneratingQr = false
+    }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
@@ -104,7 +119,9 @@ fun QRCodeDialog(
                 .padding(12.dp)
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
@@ -140,19 +157,28 @@ fun QRCodeDialog(
                         .padding(12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (qrBitmap != null) {
-                        Image(
-                            bitmap = qrBitmap.asImageBitmap(),
-                            contentDescription = "Generated QR Code",
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Text(
-                            text = "Could not generate QR Code for empty or oversized text",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center
-                        )
+                    when {
+                        qrBitmap != null -> {
+                            Image(
+                                bitmap = qrBitmap!!.asImageBitmap(),
+                                contentDescription = "Generated QR Code",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        isGeneratingQr -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(32.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "Could not generate QR Code for empty or oversized text",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
 
@@ -189,12 +215,13 @@ fun QRCodeDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val currentBitmap = qrBitmap
                     Button(
                         onClick = {
-                            if (qrBitmap != null && !isSaving) {
+                            if (currentBitmap != null && !isSaving) {
                                 isSaving = true
                                 scope.launch {
-                                    val saved = saveQrImageToDevice(context, qrBitmap)
+                                    val saved = saveQrImageToDevice(context, currentBitmap)
                                     isSaving = false
                                     statusMessage = if (saved) {
                                         "QR image saved to device pictures"
@@ -204,7 +231,7 @@ fun QRCodeDialog(
                                 }
                             }
                         },
-                        enabled = qrBitmap != null && !isSaving,
+                        enabled = currentBitmap != null && !isSaving,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(vertical = 12.dp, horizontal = 8.dp)
@@ -219,7 +246,7 @@ fun QRCodeDialog(
                             try {
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, text)
+                                    putExtra(Intent.EXTRA_TEXT, text.take(50_000))
                                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                                 }
                                 context.startActivity(Intent.createChooser(intent, "Share Text").apply {
@@ -251,13 +278,27 @@ private suspend fun saveQrImageToDevice(context: Context, bitmap: Bitmap): Boole
                 put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.png")
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/QRCodes")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
                 ?: return@withContext false
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            } ?: return@withContext false
-            true
+            val wrote = try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                } == true
+            } catch (e: Exception) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                throw e
+            }
+            if (wrote) {
+                contentValues.clear()
+                contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                context.contentResolver.update(uri, contentValues, null, null)
+                true
+            } else {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                false
+            }
         } else {
             val qrDir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "QRCodes")
             if (!qrDir.exists()) qrDir.mkdirs()

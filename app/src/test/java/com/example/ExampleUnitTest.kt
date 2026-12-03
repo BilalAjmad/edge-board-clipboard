@@ -113,4 +113,12 @@ class ExampleUnitTest {
             com.example.ui.fillTemplateVariables(template, mapOf("role" to "Architect", "topic" to "SideLine Clip AI", "tone" to "clear"))
         )
     }
+
+    @Test
+    fun countWordsFast_handlesWhitespaceAndEmptyStrings() {
+        assertEquals(0, countWordsFast(""))
+        assertEquals(0, countWordsFast("   \n\t  "))
+        assertEquals(1, countWordsFast("  hello  "))
+        assertEquals(4, countWordsFast("  one\ttwo\nthree   four "))
+    }
 }

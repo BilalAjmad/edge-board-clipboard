@@ -90,6 +90,7 @@ class ComposeOverlayView(context: Context) :
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        runCatching { composeView.disposeComposition() }
         store.clear()
     }
 }

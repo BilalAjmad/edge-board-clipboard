@@ -22,13 +22,13 @@ enum class AppThemeMode(val storageKey: String, val label: String) {
 class PrefsManager(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    private val _handleWidth = MutableStateFlow(prefs.getInt("handle_width", 6))
+    private val _handleWidth = MutableStateFlow(prefs.getInt("handle_width", 6).coerceIn(2, 24))
     val handleWidth: StateFlow<Int> = _handleWidth.asStateFlow()
 
-    private val _handleHeightPercent = MutableStateFlow(prefs.getFloat("handle_height_pct", 0.2f))
+    private val _handleHeightPercent = MutableStateFlow(prefs.getFloat("handle_height_pct", 0.2f).coerceIn(0.05f, 0.55f))
     val handleHeightPercent: StateFlow<Float> = _handleHeightPercent.asStateFlow()
 
-    private val _handleColor = MutableStateFlow(prefs.getString("handle_color", "#10B981") ?: "#10B981")
+    private val _handleColor = MutableStateFlow(sanitizeHexColor(prefs.getString("handle_color", "#10B981")))
     val handleColor: StateFlow<String> = _handleColor.asStateFlow()
 
     private val _handleYOffset = MutableStateFlow(prefs.getInt("handle_y", 0))
@@ -43,18 +43,35 @@ class PrefsManager(context: Context) {
     val hasContinued: StateFlow<Boolean> = _hasContinued.asStateFlow()
 
     fun setHandleWidth(width: Int) {
-        prefs.edit { putInt("handle_width", width) }
-        _handleWidth.value = width
+        val clamped = width.coerceIn(2, 24)
+        prefs.edit { putInt("handle_width", clamped) }
+        _handleWidth.value = clamped
     }
 
     fun setHandleHeightPercent(pct: Float) {
-        prefs.edit { putFloat("handle_height_pct", pct) }
-        _handleHeightPercent.value = pct
+        val clamped = pct.coerceIn(0.05f, 0.55f)
+        prefs.edit { putFloat("handle_height_pct", clamped) }
+        _handleHeightPercent.value = clamped
     }
 
     fun setHandleColor(color: String) {
-        prefs.edit { putString("handle_color", color) }
-        _handleColor.value = color
+        val safeColor = sanitizeHexColor(color)
+        prefs.edit { putString("handle_color", safeColor) }
+        _handleColor.value = safeColor
+    }
+
+    private fun sanitizeHexColor(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        return try {
+            if (trimmed.startsWith("#")) {
+                android.graphics.Color.parseColor(trimmed)
+                trimmed
+            } else {
+                "#10B981"
+            }
+        } catch (_: Exception) {
+            "#10B981"
+        }
     }
 
     fun setHandleYOffset(y: Int) {

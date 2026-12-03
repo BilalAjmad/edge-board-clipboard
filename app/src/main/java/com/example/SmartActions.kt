@@ -38,6 +38,53 @@ data class ClipboardCaptureResult(
 )
 
 private const val MAX_CLIPBOARD_CHARS = 50_000
+private const val MAX_PATTERN_SCAN_CHARS = 16_384
+
+private val WHITESPACE_REGEX = "\\s+".toRegex()
+private val NON_ALNUM_REGEX = "[^a-zA-Z0-9]+".toRegex()
+private val CAMEL_BOUNDARY_REGEX = "([a-z])([A-Z])".toRegex()
+private val GREETING_PREFIX_REGEX = "^(hey|hi|hello)\\b".toRegex()
+private val GREETING_STRIP_REGEX = "(?i)^\\b(hey|hi|hello)\\b[,!\\s]*".toRegex()
+private val SENTENCE_SPLIT_REGEX = "(?<=[.!?])\\s+".toRegex()
+private val BULLET_SPLIT_REGEX = "(?<=[.!?])\\s+|[\n;]".toRegex()
+private val MARKDOWN_CODE_REGEX = "```(?:[a-zA-Z0-9_-]+)?\\s*\\n?([\\s\\S]*?)\n?```".toRegex()
+private val EMOJI_RULES: List<Pair<Regex, String>> = listOf(
+    "congratulations" to "🎉", "congrats" to "🎉", "happy" to "😊", "love" to "❤️", "like" to "👍",
+    "good" to "✨", "great" to "🌟", "urgent" to "🚨", "important" to "⚠️", "call" to "📞",
+    "email" to "✉️", "link" to "🔗", "web" to "🌐", "money" to "💰", "deal" to "🤝", "work" to "💼",
+    "idea" to "💡", "question" to "❓", "error" to "❌", "success" to "✅", "done" to "✔️"
+).map { (keyword, emoji) -> "(?i)\\b$keyword\\b".toRegex() to "$0 $emoji" }
+
+fun countWordsFast(text: String): Int {
+    var words = 0
+    var inWord = false
+    for (i in text.indices) {
+        if (text[i].isWhitespace()) {
+            inWord = false
+        } else if (!inWord) {
+            inWord = true
+            words++
+        }
+    }
+    return words
+}
+
+private fun countNonWhitespaceFast(text: String): Int {
+    var count = 0
+    for (i in text.indices) {
+        if (!text[i].isWhitespace()) count++
+    }
+    return count
+}
+
+private fun countLinesFast(text: String): Int {
+    if (text.isEmpty()) return 0
+    var lines = 1
+    for (i in text.indices) {
+        if (text[i] == '\n') lines++
+    }
+    return lines
+}
 
 fun readSystemClipboardText(context: Context): String? {
     return try {
@@ -107,7 +154,7 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             }
         }
         "Clean Whitespace" -> {
-            val cleaned = trimmed.replace("\\s+".toRegex(), " ")
+            val cleaned = trimmed.replace(WHITESPACE_REGEX, " ")
             copyToClipboardSafe(context, "Cleaned Text", cleaned)
             SmartActionOutcome("Cleaned whitespace copied", copiedText = cleaned)
         }
@@ -130,36 +177,36 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             SmartActionOutcome("Minified JSON copied", copiedText = minified)
         }
         "Extract Links" -> {
-            val urlMatcher = Patterns.WEB_URL.matcher(text)
-            val links = mutableListOf<String>()
+            val urlMatcher = Patterns.WEB_URL.matcher(text.take(MAX_PATTERN_SCAN_CHARS))
+            val links = LinkedHashSet<String>()
             while (urlMatcher.find()) {
                 links.add(urlMatcher.group())
             }
             if (links.isNotEmpty()) {
-                val extracted = links.distinct().joinToString("\n")
+                val extracted = links.joinToString("\n")
                 copyToClipboardSafe(context, "Extracted Links", extracted)
-                SmartActionOutcome("Extracted ${links.distinct().size} link(s)", copiedText = extracted)
+                SmartActionOutcome("Extracted ${links.size} link(s)", copiedText = extracted)
             } else {
                 SmartActionOutcome("No URLs found in clip")
             }
         }
         "Extract Emails" -> {
-            val emailMatcher = Patterns.EMAIL_ADDRESS.matcher(text)
-            val emails = mutableListOf<String>()
+            val emailMatcher = Patterns.EMAIL_ADDRESS.matcher(text.take(MAX_PATTERN_SCAN_CHARS))
+            val emails = LinkedHashSet<String>()
             while (emailMatcher.find()) {
                 emails.add(emailMatcher.group())
             }
             if (emails.isNotEmpty()) {
-                val extracted = emails.distinct().joinToString("\n")
+                val extracted = emails.joinToString("\n")
                 copyToClipboardSafe(context, "Extracted Emails", extracted)
-                SmartActionOutcome("Extracted ${emails.distinct().size} email(s)", copiedText = extracted)
+                SmartActionOutcome("Extracted ${emails.size} email(s)", copiedText = extracted)
             } else {
                 SmartActionOutcome("No email addresses found in clip")
             }
         }
         "Extract Phones" -> {
-            val phoneMatcher = Patterns.PHONE.matcher(text)
-            val phones = mutableListOf<String>()
+            val phoneMatcher = Patterns.PHONE.matcher(text.take(MAX_PATTERN_SCAN_CHARS))
+            val phones = LinkedHashSet<String>()
             while (phoneMatcher.find()) {
                 val p = phoneMatcher.group().trim()
                 if (p.count { it.isDigit() } in 7..15) {
@@ -167,9 +214,9 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
                 }
             }
             if (phones.isNotEmpty()) {
-                val extracted = phones.distinct().joinToString("\n")
+                val extracted = phones.joinToString("\n")
                 copyToClipboardSafe(context, "Extracted Phones", extracted)
-                SmartActionOutcome("Extracted ${phones.distinct().size} phone number(s)", copiedText = extracted)
+                SmartActionOutcome("Extracted ${phones.size} phone number(s)", copiedText = extracted)
             } else {
                 SmartActionOutcome("No phone numbers found in clip")
             }
@@ -185,7 +232,7 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             SmartActionOutcome("lowercase copied", copiedText = lower)
         }
         "Title Case" -> {
-            val title = trimmed.split("\\s+".toRegex()).filter { it.isNotEmpty() }.joinToString(" ") { word ->
+            val title = trimmed.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }.joinToString(" ") { word ->
                 word.lowercase().replaceFirstChar { char ->
                     if (char.isLowerCase()) char.titlecase() else char.toString()
                 }
@@ -229,10 +276,10 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             SmartActionOutcome("Duplicate lines removed & copied", copiedText = deduped)
         }
         "Word & Char Stats" -> {
-            val words = if (trimmed.isBlank()) 0 else trimmed.split("\\s+".toRegex()).size
+            val words = countWordsFast(trimmed)
             val chars = text.length
-            val charsNoSpace = text.replace("\\s+".toRegex(), "").length
-            val lines = if (text.isEmpty()) 0 else text.lines().size
+            val charsNoSpace = countNonWhitespaceFast(text)
+            val lines = countLinesFast(text)
             val estReadingSecs = if (words == 0) 0 else maxOf(1, (words / 3.5).toInt())
             val estTokens = if (trimmed.isBlank()) 0 else maxOf(words, (trimmed.length / 4.0).roundToInt())
             val stats = TextStats(
@@ -355,7 +402,7 @@ fun handleSmartAction(context: Context, action: String, text: String): SmartActi
             try {
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, text.take(100_000))
+                    putExtra(Intent.EXTRA_TEXT, text.take(MAX_CLIPBOARD_CHARS))
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
                 val chooser = Intent.createChooser(intent, "Share text via").apply {
@@ -546,7 +593,7 @@ fun minifyJsonLocal(text: String): String {
 }
 
 fun toCamelCase(text: String): String {
-    val words = text.trim().split("[^a-zA-Z0-9]+".toRegex()).filter { it.isNotEmpty() }
+    val words = text.trim().split(NON_ALNUM_REGEX).filter { it.isNotEmpty() }
     if (words.isEmpty()) return text
     return words.first().lowercase() + words.drop(1).joinToString("") {
         it.lowercase().replaceFirstChar { c -> c.uppercase() }
@@ -555,16 +602,16 @@ fun toCamelCase(text: String): String {
 
 fun toSnakeCase(text: String): String {
     return text.trim()
-        .replace("([a-z])([A-Z])".toRegex(), "$1_$2")
-        .replace("[^a-zA-Z0-9]+".toRegex(), "_")
+        .replace(CAMEL_BOUNDARY_REGEX, "$1_$2")
+        .replace(NON_ALNUM_REGEX, "_")
         .lowercase()
         .trim('_')
 }
 
 fun toKebabCase(text: String): String {
     return text.trim()
-        .replace("([a-z])([A-Z])".toRegex(), "$1-$2")
-        .replace("[^a-zA-Z0-9]+".toRegex(), "-")
+        .replace(CAMEL_BOUNDARY_REGEX, "$1-$2")
+        .replace(NON_ALNUM_REGEX, "-")
         .lowercase()
         .trim('-')
 }
@@ -577,8 +624,8 @@ fun polishToProfessional(text: String): String {
 
     val lower = trimmed.lowercase()
     return when {
-        Regex("^(hey|hi|hello)\\b").containsMatchIn(lower) -> {
-            val body = trimmed.replace("(?i)^\\b(hey|hi|hello)\\b[,!\\s]*".toRegex(), "").trim()
+        GREETING_PREFIX_REGEX.containsMatchIn(lower) -> {
+            val body = trimmed.replace(GREETING_STRIP_REGEX, "").trim()
             val formattedBody = body.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
             if (formattedBody.isEmpty()) {
                 "Dear recipient,\n\nI hope this message finds you well.\n\nBest regards,"
@@ -605,7 +652,7 @@ fun summarizeTextLocal(text: String): String {
     val trimmed = text.trim()
     if (trimmed.length < 50) return "Summary: $trimmed"
 
-    val sentences = trimmed.split("(?<=[.!?])\\s+".toRegex()).filter { it.isNotBlank() }
+    val sentences = trimmed.split(SENTENCE_SPLIT_REGEX).filter { it.isNotBlank() }
     val keySentences = sentences.filter { s ->
         s.contains("important", ignoreCase = true) ||
             s.contains("need", ignoreCase = true) ||
@@ -622,7 +669,7 @@ fun summarizeTextLocal(text: String): String {
 
 fun convertToBullets(text: String): String {
     val trimmed = text.trim()
-    val sentences = trimmed.split("(?<=[.!?])\\s+|[\n;]".toRegex()).filter { it.isNotBlank() }
+    val sentences = trimmed.split(BULLET_SPLIT_REGEX).filter { it.isNotBlank() }
     if (sentences.size <= 1) {
         return "• $trimmed"
     }
@@ -630,23 +677,15 @@ fun convertToBullets(text: String): String {
 }
 
 fun boostWithEmojis(text: String): String {
-    val trimmed = text.trim()
-    var output = trimmed
-    val emojiMap = mapOf(
-        "congratulations" to "🎉", "congrats" to "🎉", "happy" to "😊", "love" to "❤️", "like" to "👍",
-        "good" to "✨", "great" to "🌟", "urgent" to "🚨", "important" to "⚠️", "call" to "📞",
-        "email" to "✉️", "link" to "🔗", "web" to "🌐", "money" to "💰", "deal" to "🤝", "work" to "💼",
-        "idea" to "💡", "question" to "❓", "error" to "❌", "success" to "✅", "done" to "✔️"
-    )
-    for ((key, emoji) in emojiMap) {
-        output = output.replace("(?i)\\b$key\\b".toRegex(), "$0 $emoji")
+    var output = text.trim()
+    for ((pattern, replacement) in EMOJI_RULES) {
+        output = output.replace(pattern, replacement)
     }
     return "$output ✨"
 }
 
 fun extractCodeFromMarkdown(text: String): String {
-    val regex = "```(?:[a-zA-Z0-9_-]+)?\\s*\\n?([\\s\\S]*?)\n?```".toRegex()
-    val matches = regex.findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+    val matches = MARKDOWN_CODE_REGEX.findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
     return matches.joinToString("\n\n// --- NEXT CODE BLOCK ---\n\n")
 }
 

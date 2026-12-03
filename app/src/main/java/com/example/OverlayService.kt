@@ -65,9 +65,12 @@ class OverlayService : Service() {
     private var panelOverlayView: ComposeOverlayView? = null
     private var windowFocusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var closeAnimationJob: kotlinx.coroutines.Job? = null
+    private var clipboardCaptureJob: kotlinx.coroutines.Job? = null
     private var isPanelOpen = false
     private var isClosingPanel = false
     private var clipboardManager: ClipboardManager? = null
+    @Volatile
     private var lastCapturedClipText: String? = null
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
         if (isPanelOpen && panelOverlayView?.rootView?.hasWindowFocus() == true) {
@@ -132,17 +135,16 @@ class OverlayService : Service() {
 
     private fun captureClipboardInBackground() {
         val app = applicationContext as ClipApplication
-        scope.launch {
-            val text = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                val raw = readSystemClipboardText(this@OverlayService)
-                if (!raw.isNullOrBlank() && raw != lastCapturedClipText) {
-                    app.repository.insert(raw)
-                    lastCapturedClipText = raw
-                }
-                raw
+        clipboardCaptureJob?.cancel()
+        clipboardCaptureJob = scope.launch {
+            val raw = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                readSystemClipboardText(this@OverlayService)
             }
-            if (!text.isNullOrBlank()) {
-                lastCapturedClipText = text
+            if (!raw.isNullOrBlank() && raw != lastCapturedClipText) {
+                lastCapturedClipText = raw
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    runCatching { app.repository.insert(raw) }
+                }
             }
         }
     }
@@ -156,7 +158,7 @@ class OverlayService : Service() {
                 NotificationManager.IMPORTANCE_LOW
             )
             val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
+            manager?.createNotificationChannel(channel)
         }
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -332,6 +334,8 @@ class OverlayService : Service() {
     @Suppress("DEPRECATION")
     private fun openPanel() {
         if (panelOverlayView != null) return
+        closeAnimationJob?.cancel()
+        closeAnimationJob = null
         isPanelOpen = true
         isClosingPanel = false
         handleViewContainer?.visibility = View.GONE
@@ -370,7 +374,8 @@ class OverlayService : Service() {
                 fun dismissWithAnimation() {
                     if (isClosingPanel) return
                     isClosingPanel = true
-                    scope.launch {
+                    closeAnimationJob?.cancel()
+                    closeAnimationJob = scope.launch {
                         isVisible = false
                         delay(280)
                         closePanel()
@@ -461,6 +466,10 @@ class OverlayService : Service() {
     }
 
     private fun closePanel() {
+        closeAnimationJob?.cancel()
+        closeAnimationJob = null
+        clipboardCaptureJob?.cancel()
+        clipboardCaptureJob = null
         isPanelOpen = false
         isClosingPanel = false
         try {

@@ -164,14 +164,17 @@ class ClipRepository(
         templateText: String
     ) {
         val dao = templateDao ?: return
+        val cleanTitle = title.trim().take(120)
+        val cleanBody = templateText.trim().take(20000)
+        if (cleanTitle.isBlank() || cleanBody.isBlank()) return
         val now = System.currentTimeMillis()
         dao.upsertTemplate(
             PromptTemplateEntity(
                 id = UUID.randomUUID().toString(),
-                title = title.trim().take(120),
+                title = cleanTitle,
                 category = category.trim().take(40).ifBlank { "Notes" },
                 description = description.trim().take(300),
-                templateText = templateText.trim().take(20000),
+                templateText = cleanBody,
                 createdAtMillis = now,
                 updatedAtMillis = now,
                 isSynced = false,

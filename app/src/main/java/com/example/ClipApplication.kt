@@ -24,7 +24,6 @@ class ClipApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        adManager.initializeInBackground(isLightAdTier = false)
         appScope.launch {
             repository.migrateLegacyTemplatesIfNeeded(this@ClipApplication)
         }

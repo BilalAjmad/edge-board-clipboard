@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.core.content.edit
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -106,9 +108,10 @@ val defaultSnippetTemplates = listOf(
     )
 )
 
+private val TEMPLATE_VAR_REGEX = "\\{([a-zA-Z0-9_ ]{1,32})\\}".toRegex()
+
 fun extractTemplateVariables(templateText: String): List<String> {
-    val regex = "\\{([a-zA-Z0-9_ ]{1,32})\\}".toRegex()
-    return regex.findAll(templateText)
+    return TEMPLATE_VAR_REGEX.findAll(templateText)
         .map { it.groupValues[1].trim() }
         .filter { it.isNotEmpty() }
         .distinct()
@@ -299,7 +302,11 @@ fun PromptTemplatesDialog(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(filteredTemplates, key = { it.id }) { template ->
+                        items(
+                            items = filteredTemplates,
+                            key = { it.id },
+                            contentType = { "template_card" }
+                        ) { template ->
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -405,6 +412,7 @@ fun PromptTemplatesDialog(
                                                     templateForVariables = template
                                                 }
                                             },
+                                            modifier = Modifier.heightIn(min = 48.dp),
                                             shape = RoundedCornerShape(10.dp),
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                                         ) {
@@ -654,5 +662,5 @@ private fun loadDeletedDefaultIds(prefs: android.content.SharedPreferences): Set
 }
 
 private fun saveDeletedDefaultIds(prefs: android.content.SharedPreferences, ids: Set<String>) {
-    prefs.edit().putStringSet("deleted_default_ids", ids).apply()
+    prefs.edit { putStringSet("deleted_default_ids", ids) }
 }
