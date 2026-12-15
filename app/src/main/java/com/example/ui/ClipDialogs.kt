@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -48,7 +49,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.InAppUpdateState
+import com.example.R
 import com.example.TextStats
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.res.stringResource
+
+private val EDIT_CLIP_CATEGORIES = listOf("Auto", "Link", "Code", "Email", "Phone", "Snippet", "Text")
 
 @Composable
 fun AddSnippetDialog(
@@ -158,7 +165,6 @@ fun EditClipDialog(
     BackHandler { onDismiss() }
     var text by remember(initialText) { mutableStateOf(initialText) }
     var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
-    val categories = listOf("Auto", "Link", "Code", "Email", "Phone", "Snippet", "Text")
 
     Box(
         modifier = Modifier
@@ -216,7 +222,7 @@ fun EditClipDialog(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    categories.forEach { cat ->
+                    EDIT_CLIP_CATEGORIES.forEach { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = cat },
@@ -533,8 +539,8 @@ fun PrivacyPolicyDialog(
                     body = "Display Over Other Apps (SYSTEM_ALERT_WINDOW) is used strictly to show the floating edge handle and quick clipboard panel. Foreground Service & Notifications keep the quick edge handle responsive when enabled. Internet & Network State are used to load ads and open web links or searches when you tap them."
                 )
                 PrivacySection(
-                    heading = "3. Start.io Advertising",
-                    body = "SideLine Clip AI integrates Start.io ads so every clipboard and prompt tool remains 100% free. Start.io may process technical device signals and ad interaction metrics as governed by Start.io's Privacy Policy."
+                    heading = "3. Start.io Advertising & Open-Source Stability",
+                    body = "SideLine Clip AI integrates Start.io ads so every clipboard and prompt tool remains 100% free. Open-source GlitchTip crash/ANR telemetry (when enabled) scrubs all clipboard content and personal data before reporting stability metrics."
                 )
                 PrivacySection(
                     heading = "4. Your Control & Data Deletion",
@@ -581,3 +587,105 @@ private fun PrivacySection(
         )
     }
 }
+
+@Composable
+fun InAppUpdateDialog(
+    update: InAppUpdateState.WebUpdateAvailable,
+    onUpdateNow: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    BackHandler { onDismiss() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.68f))
+            .safeDrawingPadding()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() },
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth(0.92f)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { /* consume tap */ }
+                .padding(12.dp)
+                .testTag("in_app_update_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${stringResource(R.string.update_dialog_title)} (v${update.latestVersion})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Text(
+                    text = "A newer release of SideLine Clip AI is available (${update.sourceLabel}). Tap Update Now to download and install immediately.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = update.releaseNotes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("in_app_update_later_button")
+                    ) {
+                        Text(stringResource(R.string.update_later_button))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onUpdateNow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("in_app_update_now_button")
+                    ) {
+                        Text(stringResource(R.string.update_now_button), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+

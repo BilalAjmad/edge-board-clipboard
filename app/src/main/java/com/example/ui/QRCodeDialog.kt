@@ -319,7 +319,10 @@ private suspend fun saveQrImageToDevice(context: Context, bitmap: Bitmap): Boole
 private fun generateQrBitmap(text: String, sizePx: Int): Bitmap? {
     if (text.isBlank()) return null
     return try {
-        val hints = mapOf(EncodeHintType.MARGIN to 1)
+        val hints = mapOf(
+            EncodeHintType.MARGIN to 1,
+            EncodeHintType.CHARACTER_SET to "UTF-8"
+        )
         val bitMatrix = QRCodeWriter().encode(text.take(2000), BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
         val width = bitMatrix.width
         val height = bitMatrix.height

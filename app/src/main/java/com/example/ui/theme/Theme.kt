@@ -13,10 +13,10 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.AppThemeMode
 
 private val AppLightColorScheme = lightColorScheme(
-    primary = IndigoPrimaryLight,
-    onPrimary = IndigoOnPrimaryLight,
-    primaryContainer = IndigoContainerLight,
-    onPrimaryContainer = IndigoOnContainerLight,
+    primary = EmeraldPrimaryLight,
+    onPrimary = EmeraldOnPrimaryLight,
+    primaryContainer = EmeraldContainerLight,
+    onPrimaryContainer = EmeraldOnContainerLight,
     secondary = TealSecondaryLight,
     onSecondary = TealOnSecondaryLight,
     secondaryContainer = TealContainerLight,
@@ -30,7 +30,7 @@ private val AppLightColorScheme = lightColorScheme(
     onSurface = OnSurfaceLight,
     surfaceVariant = SurfaceVariantLight,
     onSurfaceVariant = OnSurfaceVariantLight,
-    surfaceContainerHigh = Color(0xFFE2E8F0),
+    surfaceContainerHigh = Color(0xFFE4E4E7),
     outline = OutlineLight,
     outlineVariant = OutlineVariantLight,
     error = Color(0xFFDC2626),
@@ -39,52 +39,25 @@ private val AppLightColorScheme = lightColorScheme(
     onErrorContainer = Color(0xFF991B1B)
 )
 
-private val AppDarkColorScheme = darkColorScheme(
-    primary = IndigoPrimaryDark,
-    onPrimary = IndigoOnPrimaryDark,
-    primaryContainer = IndigoContainerDark,
-    onPrimaryContainer = IndigoOnContainerDark,
-    secondary = TealSecondaryDark,
-    onSecondary = TealOnSecondaryDark,
-    secondaryContainer = TealContainerDark,
-    onSecondaryContainer = TealOnContainerDark,
-    tertiary = AmberTertiaryDark,
-    tertiaryContainer = AmberContainerDark,
-    onTertiaryContainer = AmberOnContainerDark,
-    background = SurfaceDark,
-    onBackground = OnSurfaceDark,
-    surface = SurfaceCardDark,
-    onSurface = OnSurfaceDark,
-    surfaceVariant = SurfaceVariantDark,
-    onSurfaceVariant = OnSurfaceVariantDark,
-    surfaceContainerHigh = Color(0xFF334155),
-    outline = OutlineDark,
-    outlineVariant = OutlineVariantDark,
-    error = Color(0xFFF87171),
-    onError = Color(0xFF450A0A),
-    errorContainer = Color(0xFF7F1D1D),
-    onErrorContainer = Color(0xFFFEE2E2)
-)
-
 private val AppBlackColorScheme = darkColorScheme(
-    primary = IndigoPrimaryDark,
-    onPrimary = IndigoOnPrimaryDark,
-    primaryContainer = IndigoContainerDark,
-    onPrimaryContainer = IndigoOnContainerDark,
-    secondary = TealSecondaryDark,
-    onSecondary = TealOnSecondaryDark,
-    secondaryContainer = TealContainerDark,
-    onSecondaryContainer = TealOnContainerDark,
-    tertiary = AmberTertiaryDark,
-    tertiaryContainer = AmberContainerDark,
-    onTertiaryContainer = AmberOnContainerDark,
+    primary = EmeraldPrimaryBlack,
+    onPrimary = EmeraldOnPrimaryBlack,
+    primaryContainer = EmeraldContainerBlack,
+    onPrimaryContainer = EmeraldOnContainerBlack,
+    secondary = TealSecondaryBlack,
+    onSecondary = TealOnSecondaryBlack,
+    secondaryContainer = TealContainerBlack,
+    onSecondaryContainer = TealOnContainerBlack,
+    tertiary = AmberTertiaryBlack,
+    tertiaryContainer = AmberContainerBlack,
+    onTertiaryContainer = AmberOnContainerBlack,
     background = SurfaceBlack,
     onBackground = OnSurfaceBlack,
     surface = SurfaceCardBlack,
     onSurface = OnSurfaceBlack,
     surfaceVariant = SurfaceVariantBlack,
     onSurfaceVariant = OnSurfaceVariantBlack,
-    surfaceContainerHigh = Color(0xFF1F222C),
+    surfaceContainerHigh = Color(0xFF1A1F26),
     outline = OutlineBlack,
     outlineVariant = OutlineVariantBlack,
     error = Color(0xFFF87171),
@@ -97,7 +70,7 @@ private val AppBlackColorScheme = darkColorScheme(
 fun isDarkAppearance(themeMode: AppThemeMode): Boolean = when (themeMode) {
     AppThemeMode.SYSTEM -> isSystemInDarkTheme()
     AppThemeMode.LIGHT -> false
-    AppThemeMode.DARK, AppThemeMode.BLACK -> true
+    AppThemeMode.BLACK -> true
 }
 
 @Composable
@@ -108,12 +81,11 @@ fun MyApplicationTheme(
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
-        themeMode == AppThemeMode.BLACK -> AppBlackColorScheme
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> AppDarkColorScheme
+        darkTheme -> AppBlackColorScheme
         else -> AppLightColorScheme
     }
 

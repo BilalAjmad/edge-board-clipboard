@@ -1,6 +1,5 @@
 package com.example
 
-import android.app.AppOpsManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,12 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
-import android.os.Process
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -46,6 +43,7 @@ import androidx.core.graphics.toColorInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,7 +63,11 @@ class OverlayService : Service() {
     private var handleParams: WindowManager.LayoutParams? = null
     private var panelOverlayView: ComposeOverlayView? = null
     private var windowFocusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val serviceExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        GlitchTipMonitor.recordError("OverlayService", "Overlay coroutine failure", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + serviceExceptionHandler)
+    private var handlePrefsJob: kotlinx.coroutines.Job? = null
     private var closeAnimationJob: kotlinx.coroutines.Job? = null
     private var clipboardCaptureJob: kotlinx.coroutines.Job? = null
     private var isPanelOpen = false
@@ -82,35 +84,29 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!checkOverlayPermission()) {
+        val prefs = (applicationContext as ClipApplication).prefsManager
+        if (intent?.action == ACTION_STOP_OVERLAY) {
+            prefs.setOverlayEnabled(false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (!checkOverlayPermission() || !prefs.isOverlayEnabled.value) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (handleViewContainer == null && ::windowManager.isInitialized) {
+            setupHandleView(prefs)
         }
         return START_STICKY
     }
 
     private fun checkOverlayPermission(): Boolean {
-        if ("robolectric" == Build.FINGERPRINT) return true
-        return try {
-            val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                appOps.unsafeCheckOpNoThrow(
-                    AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
-                    Process.myUid(),
-                    packageName
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                appOps.checkOpNoThrow(
-                    AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
-                    Process.myUid(),
-                    packageName
-                )
-            }
-            mode == AppOpsManager.MODE_ALLOWED
-        } catch (_: Exception) {
-            false
-        }
+        return OverlayPermissionHelper.hasOverlayPermission(
+            context = this,
+            allowWindowProbe = true
+        )
     }
 
     override fun onCreate() {
@@ -148,14 +144,20 @@ class OverlayService : Service() {
     }
 
     private fun startForegroundNotification() {
-        val channelId = "overlay_service"
+        val channelId = "overlay_service_quiet"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java)
+            runCatching { manager?.deleteNotificationChannel("overlay_service") }
             val channel = NotificationChannel(
                 channelId,
                 getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val manager = getSystemService(NotificationManager::class.java)
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                setShowBadge(false)
+                setSound(null, null)
+                enableLights(false)
+                enableVibration(false)
+            }
             manager?.createNotificationChannel(channel)
         }
 
@@ -169,12 +171,28 @@ class OverlayService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val stopIntent = Intent(this, OverlayService::class.java).apply {
+            action = ACTION_STOP_OVERLAY
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(getString(R.string.notification_text))
             .setSmallIcon(R.drawable.ic_notification_edge)
             .setContentIntent(contentPendingIntent)
+            .addAction(0, getString(R.string.notification_action_pause), stopPendingIntent)
             .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setLocalOnly(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
 
@@ -250,7 +268,8 @@ class OverlayService : Service() {
             )
         }
 
-        scope.launch {
+        handlePrefsJob?.cancel()
+        handlePrefsJob = scope.launch {
             combine(prefs.handleWidth, prefs.handleHeightPercent, prefs.handleColor) { w, h, c ->
                 Triple(w, h, c)
             }.collect { (widthDp, heightPct, colorStr) ->
@@ -262,7 +281,7 @@ class OverlayService : Service() {
                 try {
                     handleDrawable.setColor(colorStr.toColorInt())
                 } catch (_: Exception) {
-                    handleDrawable.setColor("#3B5BDB".toColorInt())
+                    handleDrawable.setColor("#10B981".toColorInt())
                 }
                 if (handleViewContainer?.parent != null) {
                     try {
@@ -292,11 +311,14 @@ class OverlayService : Service() {
                     if (abs(diffY) > touchSlop) {
                         isMoved = true
                     }
-                    params.y = clampHandleY(initialY + diffY)
-                    if (handleViewContainer?.parent != null) {
-                        try {
-                            windowManager.updateViewLayout(handleViewContainer, params)
-                        } catch (_: Exception) {
+                    val targetY = clampHandleY(initialY + diffY)
+                    if (targetY != params.y) {
+                        params.y = targetY
+                        if (handleViewContainer?.parent != null) {
+                            try {
+                                windowManager.updateViewLayout(handleViewContainer, params)
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                     true
@@ -326,6 +348,7 @@ class OverlayService : Service() {
                 stopSelf()
             }
         } catch (e: Exception) {
+            GlitchTipMonitor.recordWarning("OverlayService", "Failed to add edge handle view", e)
             Log.e(TAG, "Failed to add handle view: ${e.message}")
             stopSelf()
         }
@@ -381,7 +404,7 @@ class OverlayService : Service() {
                     closeAnimationJob?.cancel()
                     closeAnimationJob = scope.launch {
                         isVisible = false
-                        delay(280)
+                        delay(200)
                         closePanel()
                     }
                 }
@@ -404,8 +427,8 @@ class OverlayService : Service() {
                 ) {
                     AnimatedVisibility(
                         visible = isVisible,
-                        enter = slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(280)),
-                        exit = slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(260))
+                        enter = slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(210)),
+                        exit = slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(190))
                     ) {
                         val viewModel: ClipboardViewModel = viewModel(
                             key = "local_clipboard",
@@ -517,14 +540,24 @@ class OverlayService : Service() {
                 Log.e(TAG, "Failed to remove handleView: ${e.message}")
             }
         }
+        handlePrefsJob?.cancel()
+        handlePrefsJob = null
         handleViewContainer = null
         handleParams = null
         scope.cancel()
         super.onDestroy()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!isPanelOpen) {
+            lastCapturedClipText = null
+        }
+    }
+
     companion object {
         private const val TAG = "OverlayService"
+        const val ACTION_STOP_OVERLAY = "com.example.action.STOP_OVERLAY"
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
     }

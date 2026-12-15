@@ -67,16 +67,19 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("add_clip_fab").assertIsDisplayed()
         composeTestRule.onNodeWithTag("theme_toggle_button").assertIsDisplayed()
 
-        // Default is White (LIGHT); cycle theme cleanly to Dark, then pick Black
+        // Default is White (LIGHT); cycle theme cleanly to AMOLED Black, then System
         val prefs = (context.applicationContext as ClipApplication).prefsManager
         assertEquals(AppThemeMode.LIGHT, prefs.themeMode.value)
         composeTestRule.onNodeWithTag("theme_toggle_button").performClick()
         composeTestRule.waitForIdle()
-        assertEquals(AppThemeMode.DARK, prefs.themeMode.value)
+        assertEquals(AppThemeMode.BLACK, prefs.themeMode.value)
 
-        // Open Settings and pick AMOLED Black explicitly
+        // Open Settings and verify only System, White, Black exist (no Dark)
         composeTestRule.onNodeWithTag("settings_button").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("theme_option_dark").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("theme_option_system").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("theme_option_light").assertIsDisplayed()
         composeTestRule.onNodeWithTag("theme_option_black").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
         assertEquals(AppThemeMode.BLACK, prefs.themeMode.value)
@@ -92,13 +95,15 @@ class ExampleRobolectricTest {
     fun offlineClipQueueing_andSoftDelete_andUnpinnedClear_workEndToEnd() = runBlocking {
         repository.insert("https://example.com?utm_source=test")
         repository.insert("val hello = \"world\"")
+        repository.insert("```kotlin\nfun sanitizeToken(raw: String) = raw.take(12)\n```")
         repository.insert("Pinned note")
 
         val clips = repository.allClips.first()
-        assertEquals(3, clips.size)
+        assertEquals(4, clips.size)
         assertEquals("Code", clips.first { it.text.contains("val hello") }.category)
+        assertEquals("Code", clips.first { it.text.contains("sanitizeToken") }.category)
         assertEquals("Link", clips.first { it.text.contains("https://") }.category)
-        assertEquals(3, repository.unsyncedCount.first())
+        assertEquals(4, repository.unsyncedCount.first())
 
         val pinnedClip = clips.first { it.text == "Pinned note" }
         repository.togglePin(pinnedClip.id, false)
@@ -107,7 +112,7 @@ class ExampleRobolectricTest {
         val remaining = repository.allClips.first()
         assertEquals(1, remaining.size)
         assertEquals("Pinned note", remaining.first().text)
-        assertEquals(2, db.clipDao().getPendingDeleteClips().size)
+        assertEquals(3, db.clipDao().getPendingDeleteClips().size)
 
         repository.clearAllLocalData()
         assertEquals(0, repository.allClips.first().size)
@@ -399,7 +404,7 @@ class ExampleRobolectricTest {
             )
         )
 
-        // Continue as Guest OR Google with Smart Mode OFF (30s cooldown): 1 action initially, then after 30s
+        // Continue as Guest OR Google with Smart Mode OFF (50s cooldown): 1 action initially, then after 50s
         assertTrue(
             com.example.ads.SmartAdPolicy.shouldShowAd(
                 isLightAdTier = false,
@@ -415,7 +420,7 @@ class ExampleRobolectricTest {
                 isOnline = true,
                 actionsSinceLastAd = 5,
                 nowMillis = now,
-                lastAdShownAtMillis = now - 25_000L
+                lastAdShownAtMillis = now - 45_000L
             )
         )
         assertTrue(
@@ -424,7 +429,7 @@ class ExampleRobolectricTest {
                 isOnline = true,
                 actionsSinceLastAd = 1,
                 nowMillis = now,
-                lastAdShownAtMillis = now - 30_000L
+                lastAdShownAtMillis = now - 50_000L
             )
         )
     }
@@ -573,6 +578,27 @@ class ExampleRobolectricTest {
         prefs.edit().clear().commit()
         manager.recordSmartAction(activity = composeTestRule.activity, isLightAdTier = false)
         assertTrue(prefs.getBoolean("pending_auto_interstitial", false))
+
+        // App-open interstitial: skipped on first launch, armed on 2nd+ launch when online, cancelled on pause
+        prefs.edit().clear().commit()
+        manager.cancelPendingAppOpenInterstitial()
+        manager.requestAppOpenInterstitial(
+            activity = composeTestRule.activity,
+            hasCompletedFirstOpen = false,
+            isColdLaunch = true
+        )
+        assertFalse(manager.isAppOpenPendingForTests())
+
+        if (manager.isNetworkAvailable()) {
+            manager.requestAppOpenInterstitial(
+                activity = composeTestRule.activity,
+                hasCompletedFirstOpen = true,
+                isColdLaunch = true
+            )
+            assertTrue(manager.isAppOpenPendingForTests())
+            manager.setAppOpenForegroundEligible(false)
+            assertFalse(manager.isAppOpenPendingForTests())
+        }
     }
 
     @Test
@@ -640,8 +666,9 @@ class ExampleRobolectricTest {
 
         prefs.setHandleColor("not-a-color")
         assertEquals("#10B981", prefs.handleColor.value)
-        prefs.setHandleColor("#3B5BDB")
-        assertEquals("#3B5BDB", prefs.handleColor.value)
+        prefs.setHandleColor("#059669")
+        assertEquals("#059669", prefs.handleColor.value)
+        assertEquals(AppThemeMode.BLACK, AppThemeMode.fromKey("dark"))
     }
 
     @Test
@@ -652,24 +679,87 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun settingsUpdatesCard_displaysVersionAndStoreActions() {
-        assertEquals(
-            "market://details?id=com.aistudio.clipboardmanager.plmwqx",
-            StoreUpdateHelper.buildMarketUri("com.aistudio.clipboardmanager.plmwqx")
-        )
+    fun settingsRemovedVersionAndHealthCards_keepsBackgroundGlitchTipAndAutoUpdater() {
         assertEquals(
             "https://apkpure.com/p/com.aistudio.clipboardmanager.plmwqx",
             StoreUpdateHelper.buildApkpureWebUrl("com.aistudio.clipboardmanager.plmwqx")
         )
+        assertTrue(GlitchTipMonitor.healthSummary.value.anrWatchdogActive)
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_button").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("settings_updates_card").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("check_store_updates_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("open_apkpure_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_health_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("glitchtip_status_text").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_updates_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("check_store_updates_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("open_apkpure_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("theme_option_dark").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_about_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_done_button").assertIsDisplayed().performClick()
+    }
+
+    @Test
+    fun upgraded2026AndroidPatternTools_redactPiiAndCleanMultipleUrls() {
+        val multiUrls = cleanTrackingUrl("A https://a.com/?utm_source=x&id=1 B https://b.com/?gbraid=99&page=2")
+        assertTrue(multiUrls.contains("id=1"))
+        assertTrue(multiUrls.contains("page=2"))
+        assertFalse(multiUrls.contains("utm_source"))
+        assertFalse(multiUrls.contains("gbraid"))
+
+        val redacted = redactSensitiveData("Contact john.doe@acme.org or +1 555-234-5678 with sk-1234567890abcdef")
+        assertFalse(redacted.contains("john.doe@acme.org"))
+        assertFalse(redacted.contains("555-234-5678"))
+        assertFalse(redacted.contains("sk-1234567890abcdef"))
+        assertTrue(redacted.contains("[REDACTED_SECRET]"))
+        assertTrue(redacted.contains("5678"))
+    }
+
+    @Test
+    fun overlayPermissionCard_clearsImmediatelyOnReturnWithoutRestart() {
+        var simulatedPermission = false
+        MainActivity.overlayPermissionOverrideForTests = { simulatedPermission }
+        try {
+            composeTestRule.activityRule.scenario.onActivity { activity ->
+                activity.onWindowFocusChanged(true)
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("grant_overlay_button").assertIsDisplayed()
+
+            // Simulate user toggling "Display over other apps" ON in Android Settings and returning to MainActivity
+            simulatedPermission = true
+            composeTestRule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+            composeTestRule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            composeTestRule.waitForIdle()
+
+            // Card vanishes immediately without closing or reopening MainActivity
+            composeTestRule.onNodeWithTag("grant_overlay_button").assertDoesNotExist()
+        } finally {
+            MainActivity.overlayPermissionOverrideForTests = null
+        }
+    }
+
+    @Test
+    fun all40SmartActions_dispatchWithoutUnknownActionErrors() {
+        val actions = listOf(
+            "Summarize Highlights", "Professional Tone", "Fix Grammar & Punctuation",
+            "Bullet Points", "Numbered List", "Wrap as AI Prompt", "AI Prompt Critique",
+            "Clean Tracking URL", "Clean Whitespace", "Smart Redact Sensitive Data",
+            "Extract Links", "Extract Emails", "Extract Phones", "Extract Hashtags & Mentions",
+            "Extract Key-Value Pairs", "Format JSON", "Minify JSON", "Escape JSON String",
+            "Extract Code Block", "Markdown Code", "CSV to Markdown Table", "SQL IN List",
+            "Uppercase", "Lowercase", "Title Case", "camelCase", "snake_case", "kebab-case", "Slugify",
+            "Sort Lines", "Reverse Lines", "Remove Duplicate Lines",
+            "Base64 Encode", "Base64 Decode", "URL Encode", "URL Decode", "SHA-256 Hash",
+            "Emoji Booster", "Translate", "Map",
+            "Search Web", "Word & Char Stats", "Open Link", "Email", "Call", "Share"
+        )
+        val sample = "name,role\nAlice,Engineer\napi_key=secret123456\nhttps://example.com/?utm_source=test ops@acme.io #Launch @Team"
+        for (action in actions) {
+            val outcome = handleSmartAction(context, action, sample)
+            assertFalse("Action failed: $action -> ${outcome.message}", outcome.message.startsWith("Unknown action"))
+        }
     }
 
     @Test
@@ -688,5 +778,249 @@ class ExampleRobolectricTest {
         } finally {
             prefs.setOverlayEnabled(initial)
         }
+    }
+
+    @Test
+    fun prefsManager_persistsToolUsageStatsAcrossInstances() {
+        val prefs = (context.applicationContext as ClipApplication).prefsManager
+        prefs.recordToolUsage("Format JSON")
+        prefs.recordToolUsage("Format JSON")
+        prefs.recordToolUsage("Uppercase")
+
+        val freshPrefs = PrefsManager(context)
+        val stats = freshPrefs.toolUsageStats.value
+        assertEquals(2, stats["Format JSON"]?.count)
+        assertEquals(1, stats["Uppercase"]?.count)
+
+        val ranked = PrefsManager.rankSmartTools(DEFAULT_SMART_TOOLS_ORDER, stats)
+        assertEquals("Format JSON", ranked[0])
+        assertEquals("Uppercase", ranked[1])
+        assertEquals("Fix Grammar & Punctuation", ranked[2])
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-xhdpi")
+    fun smartToolExecution_savesGeneratedTextToTopAndPromotesUsedToolInAllTools() {
+        val app = context.applicationContext as ClipApplication
+        val now = System.currentTimeMillis()
+        val bottomSpacerText = "bottom spacer clip"
+        val olderText = "middle older note for transform"
+        val newerText = "latest clip before transform"
+        try {
+            runBlocking {
+                app.repository.insert(bottomSpacerText)
+                kotlinx.coroutines.delay(25)
+                app.repository.insert(olderText)
+                kotlinx.coroutines.delay(25)
+                app.repository.insert(newerText)
+            }
+            composeTestRule.waitForIdle()
+
+            val olderClipId = runBlocking {
+                app.repository.allClips.first().first { it.text == olderText }.id
+            }
+
+            composeTestRule.waitUntil(timeoutMillis = 4000) {
+                composeTestRule.onAllNodes(
+                    androidx.compose.ui.test.hasTestTag("clip_item_card_$olderClipId")
+                ).fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Expand middle clip card by tapping its unmerged preview text and open All Tools menu
+            composeTestRule.onNodeWithText(olderText, useUnmergedTree = true)
+                .performScrollTo()
+                .performClick()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("all_tools_button_$olderClipId")
+                .performScrollTo()
+                .performClick()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.waitUntil(timeoutMillis = 4000) {
+                composeTestRule.onAllNodes(
+                    androidx.compose.ui.test.hasTestTag("smart_tool_item_Uppercase")
+                ).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag("smart_tool_item_Fix Grammar & Punctuation").assertExists()
+            composeTestRule.onNodeWithTag("smart_tool_item_Uppercase")
+                .performScrollTo()
+                .performClick()
+            composeTestRule.waitForIdle()
+
+            // Generated uppercase clip is automatically saved and placed at the top of the list
+            val expectedGenerated = olderText.uppercase()
+            composeTestRule.waitUntil(timeoutMillis = 4000) {
+                runBlocking {
+                    app.repository.allClips.first().firstOrNull()?.text == expectedGenerated &&
+                        (app.prefsManager.toolUsageStats.value["Uppercase"]?.count ?: 0) >= 1
+                }
+            }
+
+            val topClip = runBlocking { app.repository.allClips.first().first() }
+            assertEquals(expectedGenerated, topClip.text)
+            assertTrue(topClip.timestamp >= now)
+
+            // Reopen All Tools on the newly generated top clip: Uppercase is now #1 above Fix Grammar & Punctuation with "1x" badge
+            composeTestRule.onNodeWithText(expectedGenerated, useUnmergedTree = true)
+                .performScrollTo()
+                .performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("all_tools_button_${topClip.id}")
+                .performScrollTo()
+                .performClick()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.waitUntil(timeoutMillis = 4000) {
+                composeTestRule.onAllNodes(
+                    androidx.compose.ui.test.hasTestTag("smart_tool_item_Uppercase")
+                ).fetchSemanticsNodes().isNotEmpty()
+            }
+            val uppercaseNode = composeTestRule.onNodeWithTag("smart_tool_item_Uppercase")
+                .performScrollTo()
+                .fetchSemanticsNode()
+            val grammarNode = composeTestRule.onNodeWithTag("smart_tool_item_Fix Grammar & Punctuation")
+                .fetchSemanticsNode()
+            assertTrue(uppercaseNode.positionInRoot.y < grammarNode.positionInRoot.y)
+            composeTestRule.onNodeWithText("1x", useUnmergedTree = true).assertExists()
+        } finally {
+            runBlocking {
+                app.repository.clearAllLocalData()
+            }
+        }
+    }
+
+    @Test
+    fun inAppUpdater_parsesLatestReleaseForApkpureAndDirectChannels_andHonorsSnooze() {
+        val updater = InAppUpdater(context)
+        val prefs = context.getSharedPreferences("in_app_updater_prefs", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        val releaseJson = """
+            {
+              "tag_name": "latest",
+              "name": "SideLine Clip AI v2.1 (Latest)",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/BilalAjmad/edge-board-clipboard/releases/tag/latest",
+              "body": "• Faster clipboard sync\n• Live Start.io ad improvements",
+              "assets": [
+                {
+                  "name": "SideLineClipAI-v2.1-release.apk",
+                  "browser_download_url": "https://github.com/BilalAjmad/edge-board-clipboard/releases/download/v2.1/SideLineClipAI-v2.1-release.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val now = 1_700_000_000_000L
+        val directState = updater.parseWebReleaseUpdate(
+            bodyString = releaseJson,
+            now = now,
+            currentVersion = "2.0"
+        )
+        assertTrue(directState is InAppUpdateState.WebUpdateAvailable)
+        directState as InAppUpdateState.WebUpdateAvailable
+        assertEquals("2.1", directState.latestVersion)
+        assertEquals("Direct Release", directState.sourceLabel)
+        assertEquals(
+            "https://github.com/BilalAjmad/edge-board-clipboard/releases/download/v2.1/SideLineClipAI-v2.1-release.apk",
+            directState.downloadUrl
+        )
+        assertFalse(directState.downloadUrl.contains("apkpure", ignoreCase = true))
+
+        val sameVersionState = updater.parseWebReleaseUpdate(
+            bodyString = releaseJson,
+            now = now,
+            currentVersion = "2.1"
+        )
+        assertTrue(sameVersionState is InAppUpdateState.UpToDate)
+
+        updater.dismissWebUpdatePrompt("2.1")
+        val snoozedState = updater.parseWebReleaseUpdate(
+            bodyString = releaseJson,
+            now = System.currentTimeMillis() + 60_000L,
+            currentVersion = "2.0"
+        )
+        assertTrue(snoozedState is InAppUpdateState.UpToDate)
+    }
+
+    @Test
+    fun securityHardening_blocksLocalNetworkUrlsUntrustedUpdateAssetsAndCleartextConfig() {
+        // 1. Block loopback, RFC1918 private LAN, link-local metadata, and IPv6 local targets
+        assertEquals(null, sanitizeWebUrl("http://127.0.0.1:8080/admin"))
+        assertEquals(null, sanitizeWebUrl("https://localhost.localdomain/login"))
+        assertEquals(null, sanitizeWebUrl("http://169.254.169.254/latest/meta-data"))
+        assertEquals(null, sanitizeWebUrl("https://192.168.1.1/router"))
+        assertEquals(null, sanitizeWebUrl("https://10.0.0.5/internal"))
+        assertEquals(null, sanitizeWebUrl("https://172.16.10.2/panel"))
+        assertEquals(null, sanitizeWebUrl("http://[::1]:8000/test"))
+        assertEquals(null, sanitizeWebUrl("https://printer.local/setup"))
+
+        // 2. Tampered asset URL inside release JSON falls back to official GitHub releases URL
+        val updater = InAppUpdater(context)
+        context.getSharedPreferences("in_app_updater_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val tamperedJson = """
+            {
+              "tag_name": "v2.9",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/attacker/hijacked-repo/releases/tag/v2.9",
+              "assets": [
+                {
+                  "name": "SideLineClipAI-v2.9-release.apk",
+                  "browser_download_url": "https://evil-mirror.example/malware.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val state = updater.parseWebReleaseUpdate(
+            bodyString = tamperedJson,
+            now = 1_700_000_000_000L,
+            currentVersion = "2.0"
+        ) as InAppUpdateState.WebUpdateAvailable
+        assertEquals(
+            "https://github.com/BilalAjmad/edge-board-clipboard/releases/latest",
+            state.downloadUrl
+        )
+
+        // 3. Verify allowBackup=false and network_security_config resource blocks cleartext traffic
+        val appInfo = context.packageManager.getApplicationInfo(context.packageName, 0)
+        assertEquals(0, appInfo.flags and android.content.pm.ApplicationInfo.FLAG_ALLOW_BACKUP)
+        assertEquals(0, appInfo.flags and android.content.pm.ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC)
+    }
+
+    @Test
+    fun overlayNotification_omitsPostNotificationsPermissionAndSupportsQuietPauseAction() {
+        val pkgInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_PERMISSIONS
+        )
+        val requestedPermissions = pkgInfo.requestedPermissions?.toList().orEmpty()
+        assertFalse(requestedPermissions.contains("android.permission.POST_NOTIFICATIONS"))
+
+        val app = context.applicationContext as ClipApplication
+        app.prefsManager.setOverlayEnabled(true)
+
+        val controller = org.robolectric.Robolectric.buildService(
+            OverlayService::class.java,
+            android.content.Intent(context, OverlayService::class.java)
+        )
+        val service = controller.create().get()
+        controller.startCommand(0, 0)
+
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val quietChannel = notificationManager.getNotificationChannel("overlay_service_quiet")
+        assertNotNull(quietChannel)
+        assertEquals(android.app.NotificationManager.IMPORTANCE_MIN, quietChannel.importance)
+
+        val pauseIntent = android.content.Intent(context, OverlayService::class.java).apply {
+            action = OverlayService.ACTION_STOP_OVERLAY
+        }
+        org.robolectric.Robolectric.buildService(OverlayService::class.java, pauseIntent)
+            .create()
+            .startCommand(0, 0)
+        assertFalse(app.prefsManager.isOverlayEnabled.value)
+        service.onDestroy()
     }
 }

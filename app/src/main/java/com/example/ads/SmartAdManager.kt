@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -50,6 +51,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.lang.ref.WeakReference
 import com.example.BuildConfig
+import com.example.GlitchTipMonitor
 import com.example.data.ClipItem
 import com.startapp.sdk.ads.nativead.NativeAdDetails
 import com.startapp.sdk.ads.nativead.NativeAdDisplayListener
@@ -87,11 +89,12 @@ object SmartAdPolicy {
     const val GOOGLE_SMART_INLINE_INTERVAL = 4
     const val GOOGLE_SMART_MAX_INLINE_ADS = 8
 
-    // On-device local mode ("Only ads" — 30s interstitial cooldown, 1 always / more often 2 top, every 3rd clip)
+    // Active on-device mode (50s interstitial cooldown, always pinned top native + every 3rd clip)
     const val GUEST_ACTIONS_PER_AD = 1
-    const val GUEST_COOLDOWN_MILLIS = 30_000L
+    const val GUEST_COOLDOWN_MILLIS = 50_000L
     const val GUEST_INLINE_INTERVAL = 3
     const val GUEST_MAX_INLINE_ADS = 12
+    const val WARM_APP_OPEN_MIN_INTERVAL_MILLIS = 50_000L
 
     fun isLightAdTier(isSignedInWithGoogle: Boolean, smartDataEnabled: Boolean): Boolean =
         isSignedInWithGoogle && smartDataEnabled
@@ -114,8 +117,18 @@ object SmartAdPolicy {
         val normalized = errorMessage?.trim().orEmpty()
         return normalized.contains("NO FILL", ignoreCase = true) ||
             normalized.contains("NO_FILL", ignoreCase = true) ||
-            normalized.contains("Empty Response", ignoreCase = true)
+            normalized.contains("Empty", ignoreCase = true) ||
+            normalized.contains("no ad", ignoreCase = true) ||
+            normalized.contains("not filled", ignoreCase = true) ||
+            normalized.contains("204", ignoreCase = true)
     }
+
+    fun shouldAttemptLiveAdRequest(
+        isRobolectric: Boolean,
+        isOnline: Boolean,
+        hasConfiguredAppId: Boolean,
+        isEmulator: Boolean = false
+    ): Boolean = !isRobolectric && !isEmulator && isOnline && hasConfiguredAppId
 
     /**
      * Always shows 1 pinned native ad on top, and sometimes 2:
@@ -155,6 +168,19 @@ object SmartAdPolicy {
         }
     }
 
+    fun shouldShowAppOpenInterstitial(
+        hasCompletedFirstOpen: Boolean,
+        isOnline: Boolean,
+        isColdLaunch: Boolean,
+        nowMillis: Long,
+        lastAdShownAtMillis: Long
+    ): Boolean {
+        if (!hasCompletedFirstOpen || !isOnline) return false
+        if (isColdLaunch) return true
+        return lastAdShownAtMillis <= 0L ||
+            (nowMillis - lastAdShownAtMillis) >= WARM_APP_OPEN_MIN_INTERVAL_MILLIS
+    }
+
     fun buildFeedItems(
         clips: List<ClipItem>,
         isLightAdTier: Boolean,
@@ -187,6 +213,7 @@ class SmartAdManager(context: Context) {
     private val prefs = appContext.getSharedPreferences("smart_ad_prefs", Context.MODE_PRIVATE)
     private val adCoroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.w(TAG, "Ad background task suppressed error: ${throwable.message}")
+        GlitchTipMonitor.recordWarning("SmartAdManager", "Background ad task error", throwable)
     }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + adCoroutineExceptionHandler)
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + adCoroutineExceptionHandler)
@@ -196,6 +223,9 @@ class SmartAdManager(context: Context) {
 
     private val _nativePoolVersion = MutableStateFlow(0)
     val nativePoolVersion: StateFlow<Int> = _nativePoolVersion.asStateFlow()
+
+    private val _isSdkReadyFlow = MutableStateFlow(false)
+    val isSdkReadyFlow: StateFlow<Boolean> = _isSdkReadyFlow.asStateFlow()
 
     private val initLock = Any()
     private val interstitialLock = Any()
@@ -220,6 +250,9 @@ class SmartAdManager(context: Context) {
     private var nextInterstitialRetryAtMillis = 0L
 
     @Volatile
+    private var lastInterstitialExhaustedAtMillis = 0L
+
+    @Volatile
     private var isLoadingNative = false
 
     @Volatile
@@ -229,16 +262,43 @@ class SmartAdManager(context: Context) {
     private var nextNativeRetryAtMillis = 0L
 
     @Volatile
+    private var lastNativeExhaustedAtMillis = 0L
+
+    @Volatile
     private var topAdCycleCounter = 0
 
     private var retryJob: Job? = null
     private var nativeRetryJob: Job? = null
+    private var appOpenTimeoutJob: Job? = null
 
     @Volatile
     private var interstitialAd: StartAppAd? = null
 
     @Volatile
     private var pendingHostInterstitial: StartAppAd? = null
+
+    @Volatile
+    private var activeActivityRef: WeakReference<Activity>? = null
+
+    @Volatile
+    private var isAppOpenForegroundEligible = false
+
+    @Volatile
+    private var needsPreloadOnNextForeground = false
+
+    @Volatile
+    private var pendingAppOpenInterstitial = false
+
+    @Volatile
+    private var pendingAppOpenArmedAtMillis = 0L
+
+    @Volatile
+    private var isCurrentlyShowingInterstitial = false
+
+    @Volatile
+    private var lastInterstitialDismissedAtMillis = 0L
+
+    private val emulatorWarningLogged = AtomicBoolean(false)
 
     private data class CachedNativeEntry(val ad: NativeAdDetails, val loadedAtMillis: Long)
 
@@ -257,12 +317,27 @@ class SmartAdManager(context: Context) {
     }
 
     fun getConfiguredAppId(): String {
-        val raw = try {
-            BuildConfig.STARTIO_APP_ID
+        val fromBuildConfig = try {
+            SmartAdPolicy.resolveStartIoAppId(BuildConfig.STARTIO_APP_ID)
         } catch (_: Exception) {
             ""
         }
-        return SmartAdPolicy.resolveStartIoAppId(raw)
+        if (fromBuildConfig.isNotBlank()) return fromBuildConfig
+
+        val fromManifest = try {
+            val ai = appContext.packageManager.getApplicationInfo(
+                appContext.packageName,
+                android.content.pm.PackageManager.GET_META_DATA
+            )
+            val metaData = ai.metaData
+            val metaValue = metaData?.getString("com.startapp.sdk.APPLICATION_ID")
+                ?: metaData?.getInt("com.startapp.sdk.APPLICATION_ID", 0)?.takeIf { it > 0 }?.toString()
+                ?: ""
+            SmartAdPolicy.resolveStartIoAppId(metaValue)
+        } catch (_: Exception) {
+            ""
+        }
+        return fromManifest
     }
 
     fun getCachedNativeAd(cacheKey: String): NativeAdDetails? {
@@ -341,9 +416,13 @@ class SmartAdManager(context: Context) {
                         nativeRetryAttempt = 0
                         nextNativeRetryAtMillis = 0L
                         if (isInitialized) {
-                            initializeInBackground(lastLightAdTier)
-                            preloadIfNeeded(lastLightAdTier)
-                            _nativePoolVersion.update { it + 1 }
+                            if (isAppOpenForegroundEligible) {
+                                initializeInBackground(lastLightAdTier)
+                                preloadIfNeeded(lastLightAdTier)
+                                _nativePoolVersion.update { it + 1 }
+                            } else {
+                                needsPreloadOnNextForeground = true
+                            }
                         }
                     }
                 }
@@ -361,11 +440,15 @@ class SmartAdManager(context: Context) {
                         nextInterstitialRetryAtMillis = 0L
                         nativeRetryAttempt = 0
                         nextNativeRetryAtMillis = 0L
-                        if (isSdkCallbackReady) {
-                            preloadIfNeeded(lastLightAdTier)
-                            _nativePoolVersion.update { it + 1 }
+                        if (isAppOpenForegroundEligible) {
+                            if (isSdkCallbackReady) {
+                                preloadIfNeeded(lastLightAdTier)
+                                _nativePoolVersion.update { it + 1 }
+                            } else {
+                                initializeInBackground(lastLightAdTier)
+                            }
                         } else {
-                            initializeInBackground(lastLightAdTier)
+                            needsPreloadOnNextForeground = true
                         }
                     }
                 }
@@ -379,6 +462,12 @@ class SmartAdManager(context: Context) {
     fun initializeInBackground(isLightAdTier: Boolean) {
         lastLightAdTier = isLightAdTier
         if ("robolectric" == Build.FINGERPRINT) return
+        if (isEmulatorDevice()) {
+            if (emulatorWarningLogged.compareAndSet(false, true)) {
+                Log.i(TAG, "Emulator detected; Start.io live ad requests are reserved for physical Android devices.")
+            }
+            return
+        }
         val appId = getConfiguredAppId()
         if (appId.isBlank() || !isWebViewSupported()) {
             Log.w(TAG, "Start.io configuration or WebView unavailable; skipping SDK initialization.")
@@ -404,29 +493,51 @@ class SmartAdManager(context: Context) {
                 StartAppAd.disableAutoInterstitial()
                 StartAppSDK.initParams(appContext, appId)
                     .setCallback {
-                        mainScope.launch {
-                            delay(900L)
-                            isSdkCallbackReady = true
-                            preloadIfNeeded(lastLightAdTier)
-                            delay(450L)
-                            requestNativeAdForSlot("main_0", appContext, lastLightAdTier)
-                            _nativePoolVersion.update { it + 1 }
-                        }
+                        onStartIoSdkReady()
                     }
                     .init()
+                StartAppSDK.setTestAdsEnabled(false)
+
+                // Safety fallback: ensure ad preloading starts even if SDK callback does not fire promptly
+                mainScope.launch {
+                    delay(2_500L)
+                    if (!isSdkCallbackReady) {
+                        onStartIoSdkReady()
+                    }
+                }
             } catch (e: Exception) {
                 synchronized(initLock) {
                     isInitialized = false
                     isSdkCallbackReady = false
                 }
+                _isSdkReadyFlow.value = false
                 Log.w(TAG, "Start.io init skipped: ${e.message}")
             }
         }
     }
 
+    private fun onStartIoSdkReady() {
+        val firstReady = synchronized(initLock) {
+            if (isSdkCallbackReady) {
+                false
+            } else {
+                isSdkCallbackReady = true
+                true
+            }
+        }
+        if (!firstReady) return
+        _isSdkReadyFlow.value = true
+        mainScope.launch {
+            preloadIfNeeded(lastLightAdTier)
+            delay(180L)
+            val loaderCtx = activeActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed } ?: appContext
+            requestNativeAdForSlot("main_0", loaderCtx, lastLightAdTier)
+        }
+    }
+
     fun preloadIfNeeded(isLightAdTier: Boolean) {
         lastLightAdTier = isLightAdTier
-        if ("robolectric" == Build.FINGERPRINT) return
+        if ("robolectric" == Build.FINGERPRINT || isEmulatorDevice()) return
         val appId = getConfiguredAppId()
         if (appId.isBlank() || !isSdkCallbackReady) return
 
@@ -448,14 +559,9 @@ class SmartAdManager(context: Context) {
                         setHardwareAccelerated(false)
                     }
                 }
-                val adMode = if (isEmulatorDevice()) {
-                    StartAppAd.AdMode.FULLPAGE
-                } else {
-                    StartAppAd.AdMode.AUTOMATIC
-                }
                 val candidateAd = StartAppAd(appContext)
                 candidateAd.loadAd(
-                    adMode,
+                    StartAppAd.AdMode.AUTOMATIC,
                     adPrefs,
                     object : AdEventListener {
                         override fun onReceiveAd(ad: Ad) {
@@ -465,6 +571,7 @@ class SmartAdManager(context: Context) {
                                 nextInterstitialRetryAtMillis = 0L
                                 interstitialAd = candidateAd
                             }
+                            maybeTriggerPendingAppOpenInterstitial()
                         }
 
                         override fun onFailedToReceiveAd(ad: Ad?) {
@@ -488,8 +595,8 @@ class SmartAdManager(context: Context) {
     }
 
     private fun schedulePreloadRetry(errorMessage: String?) {
-        val isNoFill = SmartAdPolicy.isNoFillResponse(errorMessage)
-        if (isEmulatorDevice() && isNoFill) {
+        val isNoFill = errorMessage.isNullOrBlank() || SmartAdPolicy.isNoFillResponse(errorMessage)
+        if (isEmulatorDevice()) {
             synchronized(interstitialLock) {
                 preloadRetryAttempt = MAX_BACKGROUND_RETRIES
                 nextInterstitialRetryAtMillis = System.currentTimeMillis() + EMULATOR_NO_FILL_COOLDOWN_MILLIS
@@ -499,7 +606,9 @@ class SmartAdManager(context: Context) {
         }
         val delayMs = synchronized(interstitialLock) {
             if (preloadRetryAttempt >= MAX_BACKGROUND_RETRIES || !isNetworkAvailable()) {
-                nextInterstitialRetryAtMillis = System.currentTimeMillis() + EXHAUSTED_COOLDOWN_MILLIS
+                val nowMs = System.currentTimeMillis()
+                lastInterstitialExhaustedAtMillis = nowMs
+                nextInterstitialRetryAtMillis = nowMs + EXHAUSTED_COOLDOWN_MILLIS
                 return
             }
             val delay = retryDelayForAttempt(preloadRetryAttempt, isNoFill)
@@ -523,7 +632,7 @@ class SmartAdManager(context: Context) {
     ): NativeAdDetails? {
         getCachedNativeAd(cacheKey)?.let { return it }
         lastLightAdTier = isLightAdTier
-        if ("robolectric" == Build.FINGERPRINT) return null
+        if ("robolectric" == Build.FINGERPRINT || isEmulatorDevice()) return null
         val appId = getConfiguredAppId()
         if (appId.isBlank() || !isNetworkAvailable()) return null
         if (!isSdkCallbackReady) {
@@ -545,7 +654,7 @@ class SmartAdManager(context: Context) {
         mainScope.launch {
             try {
                 val nativePrefs = NativeAdPreferences()
-                    .setAdsNumber(2)
+                    .setAdsNumber(4)
                     .setAutoBitmapDownload(true)
                     .setImageSize(NativeAdPreferences.NativeAdBitmapSize.SIZE150X150)
                     .apply {
@@ -604,8 +713,8 @@ class SmartAdManager(context: Context) {
         loaderContextRef: WeakReference<Context>,
         errorMessage: String?
     ) {
-        val isNoFill = SmartAdPolicy.isNoFillResponse(errorMessage)
-        if (isEmulatorDevice() && isNoFill) {
+        val isNoFill = errorMessage.isNullOrBlank() || SmartAdPolicy.isNoFillResponse(errorMessage)
+        if (isEmulatorDevice()) {
             synchronized(nativeLoadLock) {
                 nativeRetryAttempt = MAX_BACKGROUND_RETRIES
                 nextNativeRetryAtMillis = System.currentTimeMillis() + EMULATOR_NO_FILL_COOLDOWN_MILLIS
@@ -615,7 +724,9 @@ class SmartAdManager(context: Context) {
         }
         val delayMs = synchronized(nativeLoadLock) {
             if (nativeRetryAttempt >= MAX_BACKGROUND_RETRIES || !isNetworkAvailable()) {
-                nextNativeRetryAtMillis = System.currentTimeMillis() + EXHAUSTED_COOLDOWN_MILLIS
+                val nowMs = System.currentTimeMillis()
+                lastNativeExhaustedAtMillis = nowMs
+                nextNativeRetryAtMillis = nowMs + EXHAUSTED_COOLDOWN_MILLIS
                 return
             }
             val delay = retryDelayForAttempt(nativeRetryAttempt, isNoFill)
@@ -641,7 +752,7 @@ class SmartAdManager(context: Context) {
         primarySlotKey: String = "main_0"
     ) {
         lastLightAdTier = isLightAdTier
-        if ("robolectric" == Build.FINGERPRINT) return
+        if ("robolectric" == Build.FINGERPRINT || isEmulatorDevice()) return
         if (!isNetworkAvailable()) return
         if (!isSdkCallbackReady) {
             initializeInBackground(isLightAdTier)
@@ -650,7 +761,9 @@ class SmartAdManager(context: Context) {
         if (getCachedNativeAd(primarySlotKey) != null) return
         val now = System.currentTimeMillis()
         synchronized(nativeLoadLock) {
-            if (nativeRetryAttempt >= MAX_BACKGROUND_RETRIES && now >= nextNativeRetryAtMillis) {
+            if (nativeRetryAttempt >= MAX_BACKGROUND_RETRIES &&
+                (now >= nextNativeRetryAtMillis || now - lastNativeExhaustedAtMillis >= FOREGROUND_RECOVERY_COOLDOWN_MILLIS)
+            ) {
                 nativeRetryAttempt = 0
                 nextNativeRetryAtMillis = 0L
             }
@@ -663,16 +776,19 @@ class SmartAdManager(context: Context) {
         isLightAdTier: Boolean
     ) {
         lastLightAdTier = isLightAdTier
+        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            activeActivityRef = WeakReference(activity)
+        }
         initializeInBackground(isLightAdTier)
         maybeShowPendingInterstitial(activity, isLightAdTier)
-        if ("robolectric" == Build.FINGERPRINT || !isNetworkAvailable() || !isSdkCallbackReady) return
+        if ("robolectric" == Build.FINGERPRINT || isEmulatorDevice() || !isNetworkAvailable() || !isSdkCallbackReady) return
 
         val now = System.currentTimeMillis()
         synchronized(interstitialLock) {
             if (!interstitialAd.isAdReady() &&
                 !isLoadingAd &&
                 preloadRetryAttempt >= MAX_BACKGROUND_RETRIES &&
-                now >= nextInterstitialRetryAtMillis
+                (now >= nextInterstitialRetryAtMillis || now - lastInterstitialExhaustedAtMillis >= FOREGROUND_RECOVERY_COOLDOWN_MILLIS)
             ) {
                 preloadRetryAttempt = 0
                 nextInterstitialRetryAtMillis = 0L
@@ -689,18 +805,19 @@ class SmartAdManager(context: Context) {
     private fun retryDelayForAttempt(attempt: Int, isNoFill: Boolean): Long =
         if (isNoFill) {
             when (attempt) {
-                0 -> 45_000L
-                1 -> 90_000L
-                2 -> 180_000L
-                else -> 300_000L
+                0 -> 8_000L
+                1 -> 16_000L
+                2 -> 32_000L
+                3 -> 45_000L
+                else -> 60_000L
             }
         } else {
             when (attempt) {
-                0 -> 15_000L
-                1 -> 30_000L
-                2 -> 60_000L
-                3 -> 120_000L
-                else -> 240_000L
+                0 -> 6_000L
+                1 -> 15_000L
+                2 -> 30_000L
+                3 -> 45_000L
+                else -> 60_000L
             }
         }
 
@@ -800,6 +917,7 @@ class SmartAdManager(context: Context) {
         if (nextCount >= threshold || (lastShown > 0L && (now - lastShown) >= cooldownMillis)) {
             prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
         }
+        preloadIfNeeded(isLightAdTier)
         return false
     }
 
@@ -823,8 +941,11 @@ class SmartAdManager(context: Context) {
         }
         val didConfirmDisplay = AtomicBoolean(false)
         return try {
+            isCurrentlyShowingInterstitial = true
             val shown = ad.showAd(object : AdDisplayListener {
                 override fun adHidden(displayedAd: Ad?) {
+                    isCurrentlyShowingInterstitial = false
+                    lastInterstitialDismissedAtMillis = System.currentTimeMillis()
                     preloadIfNeeded(lastLightAdTier)
                     onFinished()
                 }
@@ -844,6 +965,8 @@ class SmartAdManager(context: Context) {
                 }
 
                 override fun adNotDisplayed(displayedAd: Ad?) {
+                    isCurrentlyShowingInterstitial = false
+                    lastInterstitialDismissedAtMillis = System.currentTimeMillis()
                     if (!didConfirmDisplay.get()) {
                         prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                     }
@@ -852,11 +975,13 @@ class SmartAdManager(context: Context) {
                 }
             })
             if (!shown) {
+                isCurrentlyShowingInterstitial = false
                 prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                 preloadIfNeeded(lastLightAdTier)
             }
             shown
         } catch (e: Exception) {
+            isCurrentlyShowingInterstitial = false
             Log.w(TAG, "AdHostActivity failed to show Start.io ad: ${e.message}")
             prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
             preloadIfNeeded(lastLightAdTier)
@@ -890,11 +1015,184 @@ class SmartAdManager(context: Context) {
         return false
     }
 
+    fun setAppOpenForegroundEligible(eligible: Boolean) {
+        isAppOpenForegroundEligible = eligible
+        if (eligible) {
+            if (needsPreloadOnNextForeground && isNetworkAvailable()) {
+                needsPreloadOnNextForeground = false
+                if (isSdkCallbackReady) {
+                    preloadIfNeeded(lastLightAdTier)
+                    _nativePoolVersion.update { it + 1 }
+                } else {
+                    initializeInBackground(lastLightAdTier)
+                }
+            }
+        } else {
+            val hadInterstitialRetry = retryJob?.isActive == true
+            retryJob?.cancel()
+            retryJob = null
+            if (hadInterstitialRetry) {
+                synchronized(interstitialLock) {
+                    if (preloadRetryAttempt < MAX_BACKGROUND_RETRIES) {
+                        nextInterstitialRetryAtMillis = 0L
+                    }
+                }
+            }
+            val hadNativeRetry = nativeRetryJob?.isActive == true
+            nativeRetryJob?.cancel()
+            nativeRetryJob = null
+            if (hadNativeRetry) {
+                synchronized(nativeLoadLock) {
+                    if (nativeRetryAttempt < MAX_BACKGROUND_RETRIES) {
+                        nextNativeRetryAtMillis = 0L
+                    }
+                }
+            }
+            if (!isCurrentlyShowingInterstitial) {
+                cancelPendingAppOpenInterstitial()
+            }
+        }
+    }
+
+    fun cancelPendingAppOpenInterstitial() {
+        pendingAppOpenInterstitial = false
+        pendingAppOpenArmedAtMillis = 0L
+        appOpenTimeoutJob?.cancel()
+        appOpenTimeoutJob = null
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun isAppOpenPendingForTests(): Boolean = pendingAppOpenInterstitial
+
+    fun isInterstitialDisplayInFlight(): Boolean =
+        isCurrentlyShowingInterstitial ||
+            (System.currentTimeMillis() - lastInterstitialDismissedAtMillis) < INTERSTITIAL_DISMISS_GRACE_MILLIS
+
+    fun requestAppOpenInterstitial(
+        activity: Activity,
+        hasCompletedFirstOpen: Boolean,
+        isColdLaunch: Boolean,
+        isLightAdTier: Boolean = false
+    ): Boolean {
+        lastLightAdTier = isLightAdTier
+        activeActivityRef = WeakReference(activity)
+        isAppOpenForegroundEligible = true
+
+        val now = System.currentTimeMillis()
+        val lastShown = prefs.getLong(KEY_LAST_SHOWN_AT, 0L)
+        val online = isNetworkAvailable()
+        if (!SmartAdPolicy.shouldShowAppOpenInterstitial(
+                hasCompletedFirstOpen = hasCompletedFirstOpen,
+                isOnline = online,
+                isColdLaunch = isColdLaunch,
+                nowMillis = now,
+                lastAdShownAtMillis = lastShown
+            )
+        ) {
+            return false
+        }
+
+        if ("robolectric" == Build.FINGERPRINT || isEmulatorDevice()) {
+            pendingAppOpenInterstitial = true
+            pendingAppOpenArmedAtMillis = now
+            return false
+        }
+        if (isCurrentlyShowingInterstitial) return false
+
+        initializeInBackground(isLightAdTier)
+
+        if (tryShowAppOpenAdNow(activity)) {
+            return true
+        }
+
+        pendingAppOpenInterstitial = true
+        pendingAppOpenArmedAtMillis = now
+        appOpenTimeoutJob?.cancel()
+        appOpenTimeoutJob = ioScope.launch {
+            delay(APP_OPEN_PENDING_TIMEOUT_MILLIS)
+            if (pendingAppOpenInterstitial &&
+                (System.currentTimeMillis() - pendingAppOpenArmedAtMillis) >= APP_OPEN_PENDING_TIMEOUT_MILLIS
+            ) {
+                pendingAppOpenInterstitial = false
+                pendingAppOpenArmedAtMillis = 0L
+            }
+        }
+        preloadIfNeeded(isLightAdTier)
+        return false
+    }
+
+    private fun maybeTriggerPendingAppOpenInterstitial() {
+        if (!pendingAppOpenInterstitial || !isAppOpenForegroundEligible || isCurrentlyShowingInterstitial) return
+        val elapsed = System.currentTimeMillis() - pendingAppOpenArmedAtMillis
+        if (elapsed > APP_OPEN_PENDING_TIMEOUT_MILLIS) {
+            cancelPendingAppOpenInterstitial()
+            return
+        }
+        val activity = activeActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed } ?: return
+        mainScope.launch {
+            if (!pendingAppOpenInterstitial || !isAppOpenForegroundEligible || isCurrentlyShowingInterstitial) return@launch
+            tryShowAppOpenAdNow(activity)
+        }
+    }
+
+    private fun tryShowAppOpenAdNow(activity: Activity): Boolean {
+        if (activity.isFinishing || activity.isDestroyed || isCurrentlyShowingInterstitial) return false
+        val adToShow = synchronized(interstitialLock) {
+            interstitialAd?.takeIf { it.isAdReady() }?.also {
+                interstitialAd = null
+            }
+        } ?: return false
+
+        cancelPendingAppOpenInterstitial()
+        val didConfirmDisplay = AtomicBoolean(false)
+        return try {
+            isCurrentlyShowingInterstitial = true
+            val shown = adToShow.showAd(object : AdDisplayListener {
+                override fun adHidden(displayedAd: Ad?) {
+                    isCurrentlyShowingInterstitial = false
+                    lastInterstitialDismissedAtMillis = System.currentTimeMillis()
+                    preloadIfNeeded(lastLightAdTier)
+                }
+
+                override fun adDisplayed(displayedAd: Ad?) {
+                    if (didConfirmDisplay.compareAndSet(false, true)) {
+                        markInterstitialDisplayed()
+                    }
+                }
+
+                override fun adClicked(displayedAd: Ad?) {
+                    if (didConfirmDisplay.compareAndSet(false, true)) {
+                        markInterstitialDisplayed()
+                    }
+                }
+
+                override fun adNotDisplayed(displayedAd: Ad?) {
+                    isCurrentlyShowingInterstitial = false
+                    lastInterstitialDismissedAtMillis = System.currentTimeMillis()
+                    preloadIfNeeded(lastLightAdTier)
+                }
+            })
+            if (!shown) {
+                isCurrentlyShowingInterstitial = false
+                preloadIfNeeded(lastLightAdTier)
+            }
+            shown
+        } catch (e: Exception) {
+            isCurrentlyShowingInterstitial = false
+            Log.w(TAG, "Could not display Start.io app-open interstitial: ${e.message}")
+            preloadIfNeeded(lastLightAdTier)
+            false
+        }
+    }
+
     fun maybeShowPendingInterstitial(
         activity: Activity?,
         isLightAdTier: Boolean
     ): Boolean {
         lastLightAdTier = isLightAdTier
+        if (isCurrentlyShowingInterstitial || pendingAppOpenInterstitial) {
+            return false
+        }
         val count = prefs.getInt(KEY_ACTION_COUNT, 0)
         val pending = prefs.getBoolean(KEY_PENDING_AUTO_INTERSTITIAL, false)
         val threshold = SmartAdPolicy.requiredActionsBeforeAd(isLightAdTier)
@@ -916,7 +1214,8 @@ class SmartAdManager(context: Context) {
         val canUseRealSdk = "robolectric" != Build.FINGERPRINT &&
             activity != null &&
             !activity.isFinishing &&
-            !activity.isDestroyed
+            !activity.isDestroyed &&
+            !isCurrentlyShowingInterstitial
         val online = isNetworkAvailable()
 
         if (!canUseRealSdk || !online) return false
@@ -946,8 +1245,11 @@ class SmartAdManager(context: Context) {
 
         val didConfirmDisplay = AtomicBoolean(false)
         return try {
+            isCurrentlyShowingInterstitial = true
             val shown = adToShow.showAd(object : AdDisplayListener {
                 override fun adHidden(displayedAd: Ad?) {
+                    isCurrentlyShowingInterstitial = false
+                    lastInterstitialDismissedAtMillis = System.currentTimeMillis()
                     preloadIfNeeded(lastLightAdTier)
                 }
 
@@ -964,6 +1266,8 @@ class SmartAdManager(context: Context) {
                 }
 
                 override fun adNotDisplayed(displayedAd: Ad?) {
+                    isCurrentlyShowingInterstitial = false
+                    lastInterstitialDismissedAtMillis = System.currentTimeMillis()
                     if (!didConfirmDisplay.get()) {
                         prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                     }
@@ -971,11 +1275,13 @@ class SmartAdManager(context: Context) {
                 }
             })
             if (!shown) {
+                isCurrentlyShowingInterstitial = false
                 prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                 preloadIfNeeded(lastLightAdTier)
             }
             shown
         } catch (e: Exception) {
+            isCurrentlyShowingInterstitial = false
             Log.w(TAG, "Could not display Start.io interstitial: ${e.message}")
             prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
             preloadIfNeeded(lastLightAdTier)
@@ -996,21 +1302,35 @@ class SmartAdManager(context: Context) {
         return runCatching { WebView.getCurrentWebViewPackage() != null }.getOrDefault(false)
     }
 
-    private fun isEmulatorDevice(): Boolean {
+    fun isEmulatorDevice(): Boolean {
         return Build.FINGERPRINT.startsWith("generic", ignoreCase = true) ||
             Build.FINGERPRINT.startsWith("unknown", ignoreCase = true) ||
             Build.FINGERPRINT.contains("emulator", ignoreCase = true) ||
+            Build.FINGERPRINT.contains("cuttlefish", ignoreCase = true) ||
+            Build.FINGERPRINT.contains("sdk_gphone", ignoreCase = true) ||
+            Build.FINGERPRINT.contains("aosp_cf", ignoreCase = true) ||
             Build.MODEL.contains("google_sdk", ignoreCase = true) ||
-            Build.MODEL.contains("sdk_gphone", ignoreCase = true) ||
+            Build.MODEL.contains("gphone", ignoreCase = true) ||
+            Build.MODEL.contains("Cuttlefish", ignoreCase = true) ||
             Build.MODEL.contains("Emulator", ignoreCase = true) ||
             Build.MODEL.contains("Android SDK built for", ignoreCase = true) ||
             Build.MANUFACTURER.contains("Genymotion", ignoreCase = true) ||
             Build.HARDWARE.contains("goldfish", ignoreCase = true) ||
             Build.HARDWARE.contains("ranchu", ignoreCase = true) ||
+            Build.HARDWARE.contains("cuttlefish", ignoreCase = true) ||
+            Build.HARDWARE.contains("cutf", ignoreCase = true) ||
+            Build.BOARD.contains("goldfish", ignoreCase = true) ||
+            Build.BOARD.contains("ranchu", ignoreCase = true) ||
+            Build.BOARD.contains("cutf", ignoreCase = true) ||
             Build.DEVICE.contains("emu64", ignoreCase = true) ||
+            Build.DEVICE.contains("vsoc", ignoreCase = true) ||
+            Build.DEVICE.contains("cf_", ignoreCase = true) ||
             (Build.BRAND.startsWith("generic", ignoreCase = true) &&
                 Build.DEVICE.startsWith("generic", ignoreCase = true)) ||
-            Build.PRODUCT.contains("sdk", ignoreCase = true)
+            Build.PRODUCT.contains("sdk", ignoreCase = true) ||
+            Build.PRODUCT.contains("emulator", ignoreCase = true) ||
+            Build.PRODUCT.contains("cf_", ignoreCase = true) ||
+            Build.PRODUCT.contains("vbox", ignoreCase = true)
     }
 
     private fun checkNetworkNow(): Boolean {
@@ -1025,9 +1345,12 @@ class SmartAdManager(context: Context) {
         private const val MAX_CACHED_NATIVE_ADS = 36
         private const val MAX_BUFFERED_NATIVE_ADS = 12
         private const val MAX_BACKGROUND_RETRIES = 5
-        private const val EXHAUSTED_COOLDOWN_MILLIS = 300_000L
+        private const val EXHAUSTED_COOLDOWN_MILLIS = 90_000L
+        private const val FOREGROUND_RECOVERY_COOLDOWN_MILLIS = 30_000L
         private const val EMULATOR_NO_FILL_COOLDOWN_MILLIS = 600_000L
         private const val NATIVE_AD_TTL_MILLIS = 50L * 60_000L
+        private const val APP_OPEN_PENDING_TIMEOUT_MILLIS = 10_000L
+        private const val INTERSTITIAL_DISMISS_GRACE_MILLIS = 4_000L
         private const val KEY_ACTION_COUNT = "actions_since_last_ad"
         private const val KEY_LAST_SHOWN_AT = "last_ad_shown_at"
         private const val KEY_PENDING_AUTO_INTERSTITIAL = "pending_auto_interstitial"
@@ -1045,7 +1368,7 @@ fun PinnedTopNativeAds(
     onAdOpened: () -> Unit = {}
 ) {
     val topCount = SmartAdPolicy.pinnedTopAdCount(isLightAdTier, isOnline, cycleSeed)
-    if (topCount <= 0 || "robolectric" == Build.FINGERPRINT) return
+    if (topCount <= 0 || "robolectric" == Build.FINGERPRINT || adManager.isEmulatorDevice()) return
 
     val maxTopHeight = if (surfaceKey == "overlay") 156.dp else 172.dp
     Column(
@@ -1113,10 +1436,6 @@ fun NativeClipAdCard(
     onAdOpened: () -> Unit = {}
 ) {
     val isOnline by adManager.isOnlineFlow.collectAsStateWithLifecycle()
-    val canTryRealAd = "robolectric" != Build.FINGERPRINT && isOnline
-    if (!canTryRealAd) return
-
-    val currentOnAdOpened by rememberUpdatedState(onAdOpened)
     val startIoAppId = remember {
         adManager.getConfiguredAppId().also { resolved ->
             if (resolved.isBlank()) {
@@ -1124,9 +1443,21 @@ fun NativeClipAdCard(
             }
         }
     }
-    if (startIoAppId.isBlank()) return
+    val isEmulator = remember { adManager.isEmulatorDevice() }
+    val canTryRealAd = remember(isOnline, startIoAppId, isEmulator) {
+        SmartAdPolicy.shouldAttemptLiveAdRequest(
+            isRobolectric = "robolectric" == Build.FINGERPRINT,
+            isOnline = isOnline,
+            hasConfiguredAppId = startIoAppId.isNotBlank(),
+            isEmulator = isEmulator
+        )
+    }
+    if (!canTryRealAd) return
+
+    val currentOnAdOpened by rememberUpdatedState(onAdOpened)
 
     val nativePoolVersion by adManager.nativePoolVersion.collectAsStateWithLifecycle()
+    val isSdkReady by adManager.isSdkReadyFlow.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val loaderContext = remember(context) {
         if (context is Activity) context else context.applicationContext
@@ -1134,8 +1465,8 @@ fun NativeClipAdCard(
     val cacheKey = remember(surfaceKey, slotIndex) { "${surfaceKey}_$slotIndex" }
     var loadedNativeAd by remember(cacheKey) { mutableStateOf(adManager.getCachedNativeAd(cacheKey)) }
 
-    LaunchedEffect(cacheKey, startIoAppId, canTryRealAd, isLightAdTier, nativePoolVersion) {
-        if (!canTryRealAd || startIoAppId.isBlank()) return@LaunchedEffect
+    LaunchedEffect(cacheKey, startIoAppId, canTryRealAd, isLightAdTier, isSdkReady, nativePoolVersion) {
+        if (!canTryRealAd || startIoAppId.isBlank() || !isSdkReady) return@LaunchedEffect
         if (loadedNativeAd != null) return@LaunchedEffect
         val resolved = adManager.requestNativeAdForSlot(
             cacheKey = cacheKey,
@@ -1450,3 +1781,4 @@ fun NativeClipAdCard(
         )
     }
 }
+

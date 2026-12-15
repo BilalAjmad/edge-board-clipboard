@@ -12,8 +12,13 @@
 -keep class com.example.ads.AdHostActivity { *; }
 -keep class com.startapp.** { *; }
 -keep class com.truenet.** { *; }
+-keep class com.google.android.gms.ads.identifier.** { *; }
+-keep class com.google.android.play.core.** { *; }
 -dontwarn android.webkit.JavascriptInterface
 -dontwarn com.startapp.**
+-dontwarn com.google.android.gms.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
 -dontwarn org.jetbrains.annotations.**
 
 # Retain generics, annotations, source file & line numbers

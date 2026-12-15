@@ -3,6 +3,7 @@
     <string name="notification_channel_name">SideLine Clip AI Overlay</string>
     <string name="notification_title">SideLine Clip AI</string>
     <string name="notification_text">AI side-line clipboard &amp; prompt bar active. Tap to open.</string>
+    <string name="notification_action_pause">Pause</string>
     <string name="sign_in_title">Welcome to SideLine Clip AI</string>
     <string name="sign_in_subtitle">Floating side-line clipboard &amp; prompt bar built strictly for ChatGPT, Claude &amp; Gemini power users.</string>
     <string name="continue_button">Continue</string>
@@ -14,10 +15,11 @@
     <string name="settings_privacy_summary">All clipboard items and custom prompt templates are stored locally on your device. Start.io ads keep every tool unlocked for free.</string>
     <string name="privacy_policy_title">Privacy Policy</string>
     <string name="read_privacy_policy">Read Full Privacy Policy</string>
-    <string name="settings_updates_title">App Updates &amp; Store</string>
-    <string name="settings_updates_summary">Keep SideLine Clip AI updated from APKPure or your app store so new releases and live ad fill stay active automatically.</string>
-    <string name="check_updates_button">Check Updates</string>
-    <string name="open_apkpure_button">Open on APKPure</string>
+    <string name="update_dialog_title">Update Available</string>
+    <string name="update_now_button">Update Now</string>
+    <string name="update_later_button">Later</string>
+    <string name="update_ready_banner">Update v%1$s downloaded and ready to install.</string>
+    <string name="update_restart_button">Restart</string>
     <string name="native_ad_badge">Ad</string>
     <string name="native_ad_compact_subtitle">Ad · %1$s</string>
     <string name="native_ad_cta_install">Install</string>

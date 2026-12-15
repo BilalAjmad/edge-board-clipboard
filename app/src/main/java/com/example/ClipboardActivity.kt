@@ -7,12 +7,15 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,8 +68,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Storefront
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AssistChip
@@ -125,6 +127,7 @@ import com.example.ads.NativeClipAdCard
 import com.example.ads.PinnedTopNativeAds
 import com.example.ads.SmartAdPolicy
 import com.example.data.ClipItem
+import com.example.data.ClipRepository
 import com.example.ui.AddSnippetDialog
 import com.example.ui.ConfirmClearDialog
 import com.example.ui.EditClipDialog
@@ -132,6 +135,7 @@ import com.example.ui.PrivacyPolicyDialog
 import com.example.ui.PromptTemplatesDialog
 import com.example.ui.QRCodeDialog
 import com.example.ui.TextStatsDialog
+import com.example.ui.theme.CodeFontFamily
 import com.example.ui.theme.PinGold
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -139,6 +143,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private val CLIP_PANEL_CATEGORIES = listOf("All", "Link", "Code", "Email", "Phone", "Snippet", "Text")
+
+private val HANDLE_COLOR_PALETTE = listOf(
+    "#10B981", "#059669", "#14B8A6", "#0EA5E9", "#F59E0B",
+    "#EA580C", "#E11D48", "#EF4444", "#52525B", "#09090B", "#FFFFFF"
+)
 
 @Composable
 fun ClipboardPanel(
@@ -152,10 +163,12 @@ fun ClipboardPanel(
 
     val clips by viewModel.allClips.collectAsStateWithLifecycle()
     val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
+    val toolUsageStats by prefs.toolUsageStats.collectAsStateWithLifecycle()
     val isLightAdTier = false
     val topAdCycleSeed = remember { app.adManager.nextTopAdCycle() }
     val isOnline by app.adManager.isOnlineFlow.collectAsStateWithLifecycle()
     val panelScope = rememberCoroutineScope()
+    val overlayListState = rememberLazyListState()
 
     var showSettings by remember { mutableStateOf(false) }
     var showPromptLibrary by remember { mutableStateOf(false) }
@@ -166,6 +179,9 @@ fun ClipboardPanel(
     var statsToShow by remember { mutableStateOf<TextStats?>(null) }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var recentlyDeletedClip by remember { mutableStateOf<ClipItem?>(null) }
+    var pendingScrollTarget by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var previousLatestTimestamp by remember { mutableStateOf<Long?>(null) }
+    var pendingAutoScrollLatest by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
@@ -250,7 +266,7 @@ fun ClipboardPanel(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Image(
-                                        painter = painterResource(id = R.drawable.sideline_white_logo_1795416668254),
+                                        painter = painterResource(id = R.drawable.img_sideline_brand_1796933858498),
                                         contentDescription = stringResource(R.string.app_name),
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -281,6 +297,11 @@ fun ClipboardPanel(
                                                 val res = captureSystemClipboardToRepository(context, app.repository)
                                                 feedbackMessage = when (res.status) {
                                                     ClipboardCaptureStatus.CAPTURED -> {
+                                                        selectedCategory = "All"
+                                                        searchQuery = ""
+                                                        val captured = res.capturedText?.trim()?.take(ClipRepository.MAX_CLIP_LENGTH)
+                                                        pendingScrollTarget = captured?.let { it to (System.currentTimeMillis() - 500L) }
+                                                        pendingAutoScrollLatest = true
                                                         app.adManager.recordOverlayAction(
                                                             context = context,
                                                             isLightAdTier = isLightAdTier,
@@ -367,7 +388,6 @@ fun ClipboardPanel(
                         }
                     }
 
-                    val categories = listOf("All", "Link", "Code", "Email", "Phone", "Snippet", "Text")
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -375,7 +395,7 @@ fun ClipboardPanel(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        categories.forEach { cat ->
+                        CLIP_PANEL_CATEGORIES.forEach { cat ->
                             FilterChip(
                                 selected = selectedCategory == cat,
                                 onClick = { selectedCategory = cat },
@@ -443,7 +463,52 @@ fun ClipboardPanel(
                                 topCycleSeed = topAdCycleSeed
                             )
                         }
+
+                        LaunchedEffect(clips) {
+                            val latestTs = clips.maxOfOrNull { it.timestamp }
+                            if (latestTs != null) {
+                                val prevTs = previousLatestTimestamp
+                                if (prevTs != null && latestTs > prevTs) {
+                                    pendingAutoScrollLatest = true
+                                }
+                                previousLatestTimestamp = latestTs
+                            } else {
+                                previousLatestTimestamp = 0L
+                            }
+                        }
+
+                        LaunchedEffect(feedRows, pendingScrollTarget, pendingAutoScrollLatest) {
+                            val targetRequest = pendingScrollTarget
+                            if (targetRequest != null) {
+                                val (targetText, reqTime) = targetRequest
+                                val matchedIndex = feedRows.indexOfFirst { row ->
+                                    row is ClipboardFeedRow.ClipRow &&
+                                        row.clip.text == targetText &&
+                                        row.clip.timestamp >= reqTime
+                                }
+                                if (matchedIndex >= 0) {
+                                    val scrollIndex = if (matchedIndex <= 1) 0 else matchedIndex
+                                    overlayListState.animateScrollToItem(scrollIndex)
+                                    pendingScrollTarget = null
+                                    pendingAutoScrollLatest = false
+                                }
+                            } else if (pendingAutoScrollLatest && feedRows.isNotEmpty()) {
+                                val latestId = displayClips.maxByOrNull { it.timestamp }?.id
+                                val latestIdx = if (latestId != null) {
+                                    feedRows.indexOfFirst { row ->
+                                        row is ClipboardFeedRow.ClipRow && row.clip.id == latestId
+                                    }
+                                } else {
+                                    0
+                                }
+                                val scrollIndex = if (latestIdx <= 1) 0 else latestIdx
+                                overlayListState.animateScrollToItem(scrollIndex)
+                                pendingAutoScrollLatest = false
+                            }
+                        }
+
                         LazyColumn(
+                            state = overlayListState,
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(horizontal = 12.dp)
@@ -473,7 +538,9 @@ fun ClipboardPanel(
                                             slotIndex = row.slotIndex,
                                             surfaceKey = "overlay",
                                             isLightAdTier = isLightAdTier,
-                                            modifier = Modifier.animateItem(),
+                                            modifier = Modifier.animateItem(
+                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                            ),
                                             onAdOpened = onCloseImmediate
                                         )
                                     }
@@ -490,12 +557,15 @@ fun ClipboardPanel(
                                             )
                                         }
                                         SwipeToDeleteClipContainer(
-                                            modifier = Modifier.animateItem(),
+                                            modifier = Modifier.animateItem(
+                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                            ),
                                             clip = clip,
                                             onSwipeDelete = handleDelete
                                         ) {
                                             ClipItemCard(
                                                 item = clip,
+                                                toolUsageStats = toolUsageStats,
                                                 onDelete = handleDelete,
                                                 onCopy = {
                                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -513,7 +583,18 @@ fun ClipboardPanel(
                                                 onEdit = { clipToEdit = clip },
                                                 onShowQR = { qrTextToShow = clip.text },
                                                 onSmartAction = { action ->
+                                                    prefs.recordToolUsage(action)
                                                     val outcome = handleSmartAction(context, action, clip.text)
+                                                    if (outcome.copiedText != null) {
+                                                        val saved = outcome.copiedText.trim().take(ClipRepository.MAX_CLIP_LENGTH)
+                                                        if (saved.isNotBlank()) {
+                                                            selectedCategory = "All"
+                                                            searchQuery = ""
+                                                            pendingScrollTarget = saved to (System.currentTimeMillis() - 100L)
+                                                            pendingAutoScrollLatest = true
+                                                            viewModel.saveClip(saved)
+                                                        }
+                                                    }
                                                     if (outcome.stats != null) {
                                                         statsToShow = outcome.stats
                                                     } else {
@@ -693,6 +774,10 @@ fun ClipboardPanel(
                 onUseTemplate = { templateText ->
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("Template", templateText))
+                    selectedCategory = "All"
+                    searchQuery = ""
+                    pendingScrollTarget = templateText.trim().take(ClipRepository.MAX_CLIP_LENGTH) to (System.currentTimeMillis() - 100L)
+                    pendingAutoScrollLatest = true
                     viewModel.saveClip(templateText)
                     showPromptLibrary = false
                     feedbackMessage = "Template copied to clipboard"
@@ -709,6 +794,10 @@ fun ClipboardPanel(
             AddSnippetDialog(
                 onDismiss = { showAddSnippet = false },
                 onSave = { snippet ->
+                    selectedCategory = "All"
+                    searchQuery = ""
+                    pendingScrollTarget = snippet.trim().take(ClipRepository.MAX_CLIP_LENGTH) to (System.currentTimeMillis() - 100L)
+                    pendingAutoScrollLatest = true
                     viewModel.saveClip(snippet)
                     feedbackMessage = "Clip saved"
                     app.adManager.recordOverlayAction(
@@ -929,7 +1018,7 @@ fun YoutubeStyleUndoBar(
                 ) {
                     Text(
                         text = stringResource(R.string.undo_action),
-                        color = Color(0xFF3EA6FF),
+                        color = Color(0xFF10B981),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.4.sp
@@ -948,6 +1037,7 @@ private val clipCardDateFormatter = object : ThreadLocal<SimpleDateFormat>() {
 fun ClipItemCard(
     modifier: Modifier = Modifier,
     item: ClipItem,
+    toolUsageStats: Map<String, ToolUsageStat> = emptyMap(),
     onDelete: () -> Unit,
     onCopy: () -> Unit,
     onTogglePin: () -> Unit,
@@ -957,6 +1047,13 @@ fun ClipItemCard(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var showMoreToolsMenu by remember { mutableStateOf(false) }
+    val rankedTools = remember(showMoreToolsMenu, toolUsageStats) {
+        if (showMoreToolsMenu) {
+            PrefsManager.rankSmartTools(DEFAULT_SMART_TOOLS_ORDER, toolUsageStats)
+        } else {
+            emptyList()
+        }
+    }
     val formattedTimestamp = remember(item.timestamp) {
         clipCardDateFormatter.get()?.format(Date(item.timestamp)).orEmpty()
     }
@@ -1097,7 +1194,11 @@ fun ClipItemCard(
             ) {
                 Text(
                     text = item.text,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = if (item.category == "Code") {
+                        MaterialTheme.typography.bodyMedium.copy(fontFamily = CodeFontFamily)
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(12.dp)
                 )
@@ -1134,43 +1235,50 @@ fun ClipItemCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Box {
-                    TextButton(onClick = { showMoreToolsMenu = true }) {
+                    TextButton(
+                        onClick = { showMoreToolsMenu = true },
+                        modifier = Modifier.testTag("all_tools_button_${item.id}")
+                    ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("All Tools", fontSize = 12.sp)
                     }
                     DropdownMenu(
                         expanded = showMoreToolsMenu,
-                        onDismissRequest = { showMoreToolsMenu = false }
+                        onDismissRequest = { showMoreToolsMenu = false },
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .testTag("all_tools_menu_${item.id}")
                     ) {
-                        val extraTools = listOf(
-                            "Clean Whitespace",
-                            "Uppercase",
-                            "Lowercase",
-                            "Title Case",
-                            "camelCase",
-                            "snake_case",
-                            "kebab-case",
-                            "Slugify",
-                            "Format JSON",
-                            "Minify JSON",
-                            "Extract Links",
-                            "Extract Emails",
-                            "Extract Phones",
-                            "Sort Lines",
-                            "Remove Duplicate Lines",
-                            "Markdown Code",
-                            "Professional Tone",
-                            "Summarize Highlights",
-                            "Bullet Points",
-                            "Emoji Booster",
-                            "Wrap as AI Prompt",
-                            "Translate",
-                            "Map"
-                        )
-                        extraTools.forEach { toolName ->
+                        rankedTools.forEach { toolName ->
+                            val usageCount = toolUsageStats[toolName]?.count ?: 0
                             DropdownMenuItem(
-                                text = { Text(toolName) },
+                                text = {
+                                    Text(
+                                        text = toolName,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                trailingIcon = if (usageCount > 0) {
+                                    {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "${usageCount}x",
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.testTag("smart_tool_item_$toolName"),
                                 onClick = {
                                     showMoreToolsMenu = false
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1323,7 +1431,11 @@ fun ClipItemCard(
         } else {
             Text(
                 text = item.text,
-                style = MaterialTheme.typography.bodyMedium,
+                style = if (item.category == "Code") {
+                    MaterialTheme.typography.bodyMedium.copy(fontFamily = CodeFontFamily)
+                } else {
+                    MaterialTheme.typography.bodyMedium
+                },
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -1367,11 +1479,6 @@ fun SettingsPanel(
     val colorStr by prefs.handleColor.collectAsStateWithLifecycle()
     val themeMode by prefs.themeMode.collectAsStateWithLifecycle()
     var showPrivacyPolicy by remember { mutableStateOf(false) }
-
-    val colors = listOf(
-        "#10B981", "#3B5BDB", "#0CA678", "#D97706", "#2196F3",
-        "#00BCD4", "#9C27B0", "#E91E63", "#F44336", "#FF5722", "#607D8B", "#1E293B"
-    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -1439,7 +1546,7 @@ fun SettingsPanel(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Choose White, Dark, AMOLED Black, or follow System.",
+                        text = "Choose White, AMOLED Black, or follow System.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1451,12 +1558,6 @@ fun SettingsPanel(
                     ) {
                         AppThemeMode.entries.forEach { mode ->
                             val selected = themeMode == mode
-                            val swatchBg = when (mode) {
-                                AppThemeMode.LIGHT -> Color.White
-                                AppThemeMode.DARK -> Color(0xFF0F172A)
-                                AppThemeMode.BLACK -> Color.Black
-                                AppThemeMode.SYSTEM -> MaterialTheme.colorScheme.primary
-                            }
                             FilterChip(
                                 selected = selected,
                                 onClick = {
@@ -1465,25 +1566,71 @@ fun SettingsPanel(
                                 },
                                 label = { Text(mode.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
                                 leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .background(swatchBg)
-                                            .border(
-                                                width = 1.dp,
-                                                color = MaterialTheme.colorScheme.outline,
-                                                shape = CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (selected) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = if (mode == AppThemeMode.LIGHT) Color.Black else Color.White,
-                                                modifier = Modifier.size(11.dp)
-                                            )
+                                    if (mode == AppThemeMode.SYSTEM) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = MaterialTheme.colorScheme.outline,
+                                                    shape = CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                                drawArc(
+                                                    color = Color.White,
+                                                    startAngle = 90f,
+                                                    sweepAngle = 180f,
+                                                    useCenter = true
+                                                )
+                                                drawArc(
+                                                    color = Color.Black,
+                                                    startAngle = -90f,
+                                                    sweepAngle = 180f,
+                                                    useCenter = true
+                                                )
+                                            }
+                                            if (selected) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(11.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primary),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(8.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val swatchBg = if (mode == AppThemeMode.LIGHT) Color.White else Color.Black
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchBg)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = MaterialTheme.colorScheme.outline,
+                                                    shape = CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = if (mode == AppThemeMode.LIGHT) Color.Black else Color.White,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 },
@@ -1544,7 +1691,7 @@ fun SettingsPanel(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            colors.forEach { hex ->
+                            HANDLE_COLOR_PALETTE.forEach { hex ->
                                 val parsedColor = remember(hex) {
                                     Color(hex.toColorInt())
                                 }
@@ -1579,116 +1726,13 @@ fun SettingsPanel(
                                             Icon(
                                                 imageVector = Icons.Default.Check,
                                                 contentDescription = "Selected color",
-                                                tint = Color.White,
+                                                tint = if (hex.equals("#FFFFFF", ignoreCase = true)) Color.Black else Color.White,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.testTag("settings_updates_card")
-            ) {
-                val context = LocalContext.current
-                val installerLabel = remember(context) {
-                    StoreUpdateHelper.resolveInstallerLabel(
-                        StoreUpdateHelper.getInstallerPackageName(context)
-                    )
-                }
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SystemUpdate,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_updates_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • Source: $installerLabel",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = stringResource(R.string.settings_updates_summary),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                val outcome = StoreUpdateHelper.openStoreUpdatePage(
-                                    context = context,
-                                    preferApkpure = false
-                                )
-                                onFeedback(outcome.message)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("check_store_updates_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SystemUpdate,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.check_updates_button),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val outcome = StoreUpdateHelper.openStoreUpdatePage(
-                                    context = context,
-                                    preferApkpure = true
-                                )
-                                onFeedback(outcome.message)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("open_apkpure_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Storefront,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.open_apkpure_button),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                     }
                 }
@@ -1708,11 +1752,6 @@ fun SettingsPanel(
                         text = stringResource(R.string.settings_about_title),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${stringResource(R.string.app_name)} • v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
                     )
                     Text(
                         text = stringResource(R.string.settings_privacy_summary),

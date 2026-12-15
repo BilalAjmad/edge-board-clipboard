@@ -1,6 +1,7 @@
-What's New in SideLine Clip AI v1.2 (Build 3):
-• Floating edge handle pause state now saves cleanly across restarts and screen rotation
-• Improved Start.io native & interstitial ad loading stability and cooldown accuracy
-• Enhanced prompt variable substitution for custom templates
-• Faster pause/resume lifecycle cleanup and lower memory overhead
-• Added APKPure & app store update check shortcuts in Settings
+What's New in SideLine Clip AI v2.0 (Build 5):
+• Anti-AI-Slop Swiss Design: Crisp White, true AMOLED Black, and adaptive System themes with zero purple clutter, Space Grotesk + Plus Jakarta Sans + JetBrains Mono typography, and a new geometric brand icon
+• Instant Overlay Permission Detection: Granting "Display over other apps" activates the floating edge handle the moment you return — zero app restart required
+• Automatic Dual-Track In-App Updater: Seamless Google Play updates and automatic online web release detection
+• 40+ Upgraded Offline Tools: Privacy PII redaction, multi-URL tracking cleaner, grammar & punctuation fixer, AI prompt variable templates, Base64, SHA-256, JSON formatter, and offline QR codes
+• Open-Source GlitchTip Guard: Built-in ANR and crash watchdog with strict clipboard PII scrubbing
+• Live Start.io SDK 5.5.2 integration with smart emulator protection and smooth preloading

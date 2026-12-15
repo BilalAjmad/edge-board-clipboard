@@ -99,7 +99,7 @@ fun AuthScreen(
                     modifier = Modifier.size(92.dp)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.sideline_white_logo_1795416668254),
+                        painter = painterResource(id = R.drawable.img_sideline_brand_1796933858498),
                         contentDescription = stringResource(R.string.app_name),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -158,8 +158,8 @@ fun AuthScreen(
                         )
                         FeatureRow(
                             icon = Icons.Default.AutoAwesome,
-                            title = "25+ AI Power-User Tools",
-                            subtitle = "Token estimator, AI prompt wrapper, extract code blocks & format JSON."
+                            title = "40+ Offline AI & Clip Tools",
+                            subtitle = "Token estimator, AI prompt critic, key-value extractor, SQL & code blocks."
                         )
                         FeatureRow(
                             icon = Icons.Default.Security,

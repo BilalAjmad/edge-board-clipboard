@@ -27,6 +27,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Security check — verify no private secrets or keystores are committed
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.)|release-keystore\.jks$|\.p12$|\.pem$' | grep -v '^\.env\.example$'; then
+            echo "::error::Sensitive secret or production keystore file is tracked in git!"
+            exit 1
+          fi
+          echo "Repository file hygiene check passed."
 
       - name: Configure CI swap & memory headroom
         run: |
@@ -78,6 +88,7 @@ jobs:
       - name: Prepare keystore and environment secrets
         env:
           STARTIO_APP_ID: ${{ secrets.STARTIO_APP_ID }}
+          GLITCHTIP_DSN: ${{ secrets.GLITCHTIP_DSN }}
         run: |
           if [ ! -s debug.keystore ] && [ -s debug.keystore.base64 ]; then
             tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
@@ -99,7 +110,7 @@ jobs:
           echo "debug.keystore ready ($(wc -c < debug.keystore) bytes)"
 
           if [ ! -f .env.example ]; then
-            printf "STARTIO_APP_ID=YOUR_STARTIO_APP_ID\n" > .env.example
+            printf "STARTIO_APP_ID=YOUR_STARTIO_APP_ID\nGLITCHTIP_DSN=YOUR_GLITCHTIP_DSN\n" > .env.example
           fi
 
           CLEAN_APP_ID=$(printf '%s' "$STARTIO_APP_ID" | tr -d "[:space:]\"'" | sed 's/^STARTIO_APP_ID=//')
@@ -107,12 +118,21 @@ jobs:
 
           if [ -n "$CLEAN_APP_ID" ] && [ "$CLEAN_APP_ID" != "YOUR_STARTIO_APP_ID" ]; then
             FINAL_APP_ID="$CLEAN_APP_ID"
+          elif [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "::error::STARTIO_APP_ID secret is missing in GitHub Repository Secrets! Add GitHub -> Settings -> Secrets and variables -> Actions -> STARTIO_APP_ID with your Start.io App ID from portal.start.io."
+            exit 1
           else
-            echo "Note: STARTIO_APP_ID secret is not set; Start.io ads remain inactive in this build until configured."
+            echo "::warning::STARTIO_APP_ID secret is not set; Start.io ads remain inactive in PR validation builds."
           fi
 
-          printf "STARTIO_APP_ID=%s\n" "$FINAL_APP_ID" > .env
-          echo "Start.io environment written to .env"
+          CLEAN_DSN=$(printf '%s' "$GLITCHTIP_DSN" | tr -d "[:space:]\"'" | sed 's/^GLITCHTIP_DSN=//')
+          FINAL_DSN="YOUR_GLITCHTIP_DSN"
+          if [ -n "$CLEAN_DSN" ] && [ "$CLEAN_DSN" != "YOUR_GLITCHTIP_DSN" ]; then
+            FINAL_DSN="$CLEAN_DSN"
+          fi
+
+          printf "STARTIO_APP_ID=%s\nGLITCHTIP_DSN=%s\n" "$FINAL_APP_ID" "$FINAL_DSN" > .env
+          echo "Release environment written to .env"
 
       - name: Run full JVM unit & Robolectric test suite
         run: |
@@ -161,6 +181,7 @@ jobs:
             fi
 
             printf '%s' "$CLEAN_KS" | base64 -d > release-keystore.jks
+            chmod 600 release-keystore.jks
 
             KEYSTORE_ENTRIES=""
             if ! KEYSTORE_ENTRIES=$(keytool -J-Duser.language=en -J-Duser.country=US -list -keystore release-keystore.jks -storepass "$CLEAN_KS_PASS" 2>/dev/null); then
@@ -324,3 +345,9 @@ jobs:
               --title "SideLine Clip AI v${VERSION_NAME} (Latest)" \
               --notes "$RELEASE_NOTES"
           fi
+
+      - name: Clean up temporary secrets & signing material
+        if: always()
+        run: |
+          rm -f release-keystore.jks .env debug.keystore
+          echo "Cleaned up sensitive runner files."

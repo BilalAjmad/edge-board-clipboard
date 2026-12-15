@@ -1,24 +1,22 @@
 package com.example
 
-import android.Manifest
 import android.app.AppOpsManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Process
-import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,10 +46,10 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -94,23 +93,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ads.ClipboardFeedRow
 import com.example.ads.NativeClipAdCard
 import com.example.ads.PinnedTopNativeAds
 import com.example.ads.SmartAdPolicy
 import com.example.data.ClipItem
+import com.example.data.ClipRepository
 import com.example.ui.AddSnippetDialog
 import com.example.ui.AuthScreen
 import com.example.ui.ConfirmClearDialog
 import com.example.ui.EditClipDialog
+import com.example.ui.InAppUpdateDialog
 import com.example.ui.PromptTemplatesDialog
 import com.example.ui.QRCodeDialog
 import com.example.ui.TextStatsDialog
@@ -119,15 +119,35 @@ import com.example.ui.theme.isDarkAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
     private var clipboardReadJob: Job? = null
+    private var overlayPermissionSyncJob: Job? = null
     private var clipboardManager: ClipboardManager? = null
-    private val openSettingsRequest = kotlinx.coroutines.flow.MutableStateFlow(false)
-    private val pendingFeedbackMessage = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    private var appOpsManager: AppOpsManager? = null
+    private var pendingOverlayReturnCheck = false
+    private var isFirstOpenSession = false
+    private var leftToBackground = false
+    private var pendingAppOpenColdLaunch: Boolean? = null
+
+    private val openSettingsRequest = MutableStateFlow(false)
+    private val pendingFeedbackMessage = MutableStateFlow<String?>(null)
+    private val overlayPermissionFlow = MutableStateFlow(false)
+
+    private val appOpsOverlayListener = AppOpsManager.OnOpChangedListener { op, opPackageName ->
+        if (op == AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW &&
+            (opPackageName == null || opPackageName == packageName)
+        ) {
+            runOnUiThread {
+                refreshOverlayPermissionAndSyncService(expectDelayedGrant = false)
+            }
+        }
+    }
+
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
         if (hasWindowFocus()) {
             readClipboardDirect()
@@ -135,21 +155,44 @@ class MainActivity : ComponentActivity() {
     }
 
     @Suppress("InvalidFragmentVersionForActivityResult")
-    private val requestPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        refreshOverlayPermissionAndSyncService(expectDelayedGrant = true)
+    }
+
+    @Suppress("InvalidFragmentVersionForActivityResult")
+    private val playUpdateLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_CANCELED) {
+            GlitchTipMonitor.recordBreadcrumb("InAppUpdater", "User postponed Play update flow")
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        handleIncomingIntent(intent, isNewLaunch = savedInstanceState == null)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        appOpsManager = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
+        if ("robolectric" != Build.FINGERPRINT) {
+            runCatching {
+                appOpsManager?.startWatchingMode(
+                    AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                    packageName,
+                    appOpsOverlayListener
+                )
             }
         }
+        val clipApp = application as ClipApplication
+        isFirstOpenSession = savedInstanceState?.getBoolean(KEY_FIRST_OPEN_SESSION)
+            ?: !clipApp.prefsManager.hasContinued.value
+        if (savedInstanceState == null && !isFirstOpenSession) {
+            pendingAppOpenColdLaunch = true
+        }
+        overlayPermissionFlow.value = checkOverlayPermission(this, allowWindowProbe = false)
+        handleIncomingIntent(intent, isNewLaunch = savedInstanceState == null)
+        clipApp.inAppUpdater.registerPlayInstallListener()
 
         setContent {
             val app = application as ClipApplication
@@ -168,6 +211,10 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme(themeMode = themeMode) {
                 val hasContinued by app.prefsManager.hasContinued.collectAsStateWithLifecycle()
                 val requireWelcome = ("robolectric" != Build.FINGERPRINT) || enforceOnboardingInTests
+
+                LaunchedEffect(Unit) {
+                    app.adManager.initializeInBackground(isLightAdTier = false)
+                }
 
                 LaunchedEffect(requireWelcome, hasContinued) {
                     if (requireWelcome && !hasContinued && OverlayService.isRunning.value) {
@@ -201,12 +248,15 @@ class MainActivity : ComponentActivity() {
         val isLightAdTier = false
         val topAdCycleSeed = remember { app.adManager.nextTopAdCycle() }
         val isOnline by app.adManager.isOnlineFlow.collectAsStateWithLifecycle()
+        val updateState by app.inAppUpdater.updateState.collectAsStateWithLifecycle()
         val themeMode by prefs.themeMode.collectAsStateWithLifecycle()
+        val toolUsageStats by prefs.toolUsageStats.collectAsStateWithLifecycle()
         val isServiceRunning by OverlayService.isRunning.collectAsStateWithLifecycle()
+        val hasPermission by overlayPermissionFlow.collectAsStateWithLifecycle()
 
-        var hasPermission by remember { mutableStateOf(checkOverlayPermission(this@MainActivity)) }
         val lifecycleOwner = LocalLifecycleOwner.current
         val snackbarHostState = remember { SnackbarHostState() }
+        val listState = rememberLazyListState()
         val scope = rememberCoroutineScope()
 
         var searchQuery by remember { mutableStateOf("") }
@@ -219,6 +269,9 @@ class MainActivity : ComponentActivity() {
         var clipToEdit by remember { mutableStateOf<ClipItem?>(null) }
         var statsToShow by remember { mutableStateOf<TextStats?>(null) }
         var recentlyDeletedClip by remember { mutableStateOf<ClipItem?>(null) }
+        var pendingScrollTarget by remember { mutableStateOf<Pair<String, Long>?>(null) }
+        var previousLatestTimestamp by remember { mutableStateOf<Long?>(null) }
+        var pendingAutoScrollLatest by remember { mutableStateOf(false) }
 
         fun showFeedback(message: String) {
             recentlyDeletedClip = null
@@ -256,27 +309,37 @@ class MainActivity : ComponentActivity() {
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
-                    val newHasPermission = checkOverlayPermission(this@MainActivity)
+                    refreshOverlayPermissionAndSyncService(expectDelayedGrant = pendingOverlayReturnCheck)
                     app.adManager.onForegroundResume(
                         activity = this@MainActivity,
                         isLightAdTier = isLightAdTier
                     )
-                    if (!hasPermission && newHasPermission && prefs.isOverlayEnabled.value && !OverlayService.isRunning.value) {
-                        startOverlayService()
-                    } else if (!newHasPermission && OverlayService.isRunning.value) {
-                        stopService(Intent(this@MainActivity, OverlayService::class.java))
-                    }
-                    hasPermission = newHasPermission
+                    app.inAppUpdater.checkAutomaticallyIfOnline(
+                        activity = this@MainActivity,
+                        playUpdateLauncher = playUpdateLauncher
+                    )
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        LaunchedEffect(Unit) {
-            if (hasPermission && prefs.isOverlayEnabled.value && !OverlayService.isRunning.value) {
-                startOverlayService()
+        LaunchedEffect(lifecycleOwner, isOnline) {
+            if (isOnline) {
+                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while (true) {
+                        app.inAppUpdater.checkAutomaticallyIfOnline(
+                            activity = this@MainActivity,
+                            playUpdateLauncher = playUpdateLauncher
+                        )
+                        delay(120_000L)
+                    }
+                }
             }
+        }
+
+        LaunchedEffect(Unit) {
+            refreshOverlayPermissionAndSyncService(expectDelayedGrant = false)
             delay(750L)
             app.adManager.initializeInBackground(isLightAdTier)
         }
@@ -291,7 +354,7 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Image(
-                                    painter = painterResource(id = R.drawable.sideline_white_logo_1795416668254),
+                                    painter = painterResource(id = R.drawable.img_sideline_brand_1796933858498),
                                     contentDescription = stringResource(R.string.app_name),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -328,8 +391,8 @@ class MainActivity : ComponentActivity() {
                                 Icon(
                                     imageVector = when (themeMode) {
                                         AppThemeMode.LIGHT -> Icons.Default.LightMode
-                                        AppThemeMode.DARK, AppThemeMode.BLACK -> Icons.Default.DarkMode
-                                        AppThemeMode.SYSTEM -> Icons.Default.Palette
+                                        AppThemeMode.BLACK -> Icons.Default.DarkMode
+                                        AppThemeMode.SYSTEM -> Icons.Default.Contrast
                                     },
                                     contentDescription = "Switch Theme (${themeMode.label})"
                                 )
@@ -345,7 +408,12 @@ class MainActivity : ComponentActivity() {
                             }
                             IconButton(
                                 onClick = {
-                                    if (hasPermission) {
+                                    val livePermission = hasPermission || checkOverlayPermission(
+                                        this@MainActivity,
+                                        allowWindowProbe = true
+                                    )
+                                    if (livePermission) {
+                                        overlayPermissionFlow.value = true
                                         if (isServiceRunning) {
                                             prefs.setOverlayEnabled(false)
                                             stopService(Intent(this@MainActivity, OverlayService::class.java))
@@ -415,7 +483,10 @@ class MainActivity : ComponentActivity() {
                                     )
                                     Spacer(Modifier.height(12.dp))
                                     Button(
-                                        onClick = { requestOverlayPermission() },
+                                        onClick = {
+                                            prefs.setOverlayEnabled(true)
+                                            requestOverlayPermission()
+                                        },
                                         modifier = Modifier.testTag("grant_overlay_button"),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -452,7 +523,6 @@ class MainActivity : ComponentActivity() {
                             )
                         )
 
-                        val categories = listOf("All", "Link", "Code", "Email", "Phone", "Snippet", "Text")
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -460,7 +530,7 @@ class MainActivity : ComponentActivity() {
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            categories.forEach { cat ->
+                            CLIP_FILTER_CATEGORIES.forEach { cat ->
                                 FilterChip(
                                     selected = selectedCategory == cat,
                                     onClick = { selectedCategory = cat },
@@ -483,6 +553,11 @@ class MainActivity : ComponentActivity() {
                                         val res = captureSystemClipboardToRepository(this@MainActivity, app.repository)
                                         when (res.status) {
                                             ClipboardCaptureStatus.CAPTURED -> {
+                                                selectedCategory = "All"
+                                                searchQuery = ""
+                                                val captured = res.capturedText?.trim()?.take(ClipRepository.MAX_CLIP_LENGTH)
+                                                pendingScrollTarget = captured?.let { it to (System.currentTimeMillis() - 500L) }
+                                                pendingAutoScrollLatest = true
                                                 showFeedback("Captured from clipboard")
                                                 app.adManager.recordSmartAction(
                                                     activity = this@MainActivity,
@@ -616,7 +691,52 @@ class MainActivity : ComponentActivity() {
                                     topCycleSeed = topAdCycleSeed
                                 )
                             }
+
+                            LaunchedEffect(clips) {
+                                val latestTs = clips.maxOfOrNull { it.timestamp }
+                                if (latestTs != null) {
+                                    val prevTs = previousLatestTimestamp
+                                    if (prevTs != null && latestTs > prevTs) {
+                                        pendingAutoScrollLatest = true
+                                    }
+                                    previousLatestTimestamp = latestTs
+                                } else {
+                                    previousLatestTimestamp = 0L
+                                }
+                            }
+
+                            LaunchedEffect(feedRows, pendingScrollTarget, pendingAutoScrollLatest) {
+                                val targetRequest = pendingScrollTarget
+                                if (targetRequest != null) {
+                                    val (targetText, reqTime) = targetRequest
+                                    val matchedIndex = feedRows.indexOfFirst { row ->
+                                        row is ClipboardFeedRow.ClipRow &&
+                                            row.clip.text == targetText &&
+                                            row.clip.timestamp >= reqTime
+                                    }
+                                    if (matchedIndex >= 0) {
+                                        val scrollIndex = if (matchedIndex <= 1) 0 else matchedIndex
+                                        listState.animateScrollToItem(scrollIndex)
+                                        pendingScrollTarget = null
+                                        pendingAutoScrollLatest = false
+                                    }
+                                } else if (pendingAutoScrollLatest && feedRows.isNotEmpty()) {
+                                    val latestId = displayClips.maxByOrNull { it.timestamp }?.id
+                                    val latestIdx = if (latestId != null) {
+                                        feedRows.indexOfFirst { row ->
+                                            row is ClipboardFeedRow.ClipRow && row.clip.id == latestId
+                                        }
+                                    } else {
+                                        0
+                                    }
+                                    val scrollIndex = if (latestIdx <= 1) 0 else latestIdx
+                                    listState.animateScrollToItem(scrollIndex)
+                                    pendingAutoScrollLatest = false
+                                }
+                            }
+
                             LazyColumn(
+                                state = listState,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
@@ -646,7 +766,9 @@ class MainActivity : ComponentActivity() {
                                                 slotIndex = row.slotIndex,
                                                 surfaceKey = "main",
                                                 isLightAdTier = isLightAdTier,
-                                                modifier = Modifier.animateItem()
+                                                modifier = Modifier.animateItem(
+                                                    placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                                )
                                             )
                                         }
                                         is ClipboardFeedRow.ClipRow -> {
@@ -661,12 +783,15 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                             SwipeToDeleteClipContainer(
-                                                modifier = Modifier.animateItem(),
+                                                modifier = Modifier.animateItem(
+                                                    placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                                ),
                                                 clip = clip,
                                                 onSwipeDelete = handleDelete
                                             ) {
                                                 ClipItemCard(
                                                     item = clip,
+                                                    toolUsageStats = toolUsageStats,
                                                     onDelete = handleDelete,
                                                     onCopy = {
                                                         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -681,7 +806,18 @@ class MainActivity : ComponentActivity() {
                                                     onEdit = { clipToEdit = clip },
                                                     onShowQR = { qrTextToShow = clip.text },
                                                     onSmartAction = { action ->
+                                                        prefs.recordToolUsage(action)
                                                         val outcome = handleSmartAction(this@MainActivity, action, clip.text)
+                                                        if (outcome.copiedText != null) {
+                                                            val saved = outcome.copiedText.trim().take(ClipRepository.MAX_CLIP_LENGTH)
+                                                            if (saved.isNotBlank()) {
+                                                                selectedCategory = "All"
+                                                                searchQuery = ""
+                                                                pendingScrollTarget = saved to (System.currentTimeMillis() - 100L)
+                                                                pendingAutoScrollLatest = true
+                                                                viewModel.saveClip(saved)
+                                                            }
+                                                        }
                                                         if (outcome.stats != null) {
                                                             statsToShow = outcome.stats
                                                         } else {
@@ -746,6 +882,10 @@ class MainActivity : ComponentActivity() {
                     onUseTemplate = { templateText ->
                         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("Template", templateText))
+                        selectedCategory = "All"
+                        searchQuery = ""
+                        pendingScrollTarget = templateText.trim().take(ClipRepository.MAX_CLIP_LENGTH) to (System.currentTimeMillis() - 100L)
+                        pendingAutoScrollLatest = true
                         viewModel.saveClip(templateText)
                         showPromptLibrary = false
                         showFeedback("Template copied to clipboard")
@@ -761,6 +901,10 @@ class MainActivity : ComponentActivity() {
                 AddSnippetDialog(
                     onDismiss = { showAddSnippet = false },
                     onSave = { snippet ->
+                        selectedCategory = "All"
+                        searchQuery = ""
+                        pendingScrollTarget = snippet.trim().take(ClipRepository.MAX_CLIP_LENGTH) to (System.currentTimeMillis() - 100L)
+                        pendingAutoScrollLatest = true
                         viewModel.saveClip(snippet)
                         showFeedback("Clip saved")
                         app.adManager.recordSmartAction(
@@ -827,6 +971,35 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            val currentUpdate = updateState
+            if (currentUpdate is InAppUpdateState.WebUpdateAvailable && !showSettings) {
+                InAppUpdateDialog(
+                    update = currentUpdate,
+                    onUpdateNow = {
+                        val opened = app.inAppUpdater.openExternalUpdateUrl(
+                            context = this@MainActivity,
+                            url = currentUpdate.downloadUrl
+                        )
+                        if (!opened) {
+                            showFeedback("No browser found to open update page")
+                        }
+                    },
+                    onDismiss = {
+                        app.inAppUpdater.dismissWebUpdatePrompt(currentUpdate.latestVersion)
+                    }
+                )
+            }
+
+            if (currentUpdate is InAppUpdateState.PlayDownloadedReady && !showSettings) {
+                PlayUpdateReadyBanner(
+                    versionLabel = currentUpdate.versionLabel,
+                    onRestart = { app.inAppUpdater.completePlayFlexibleUpdate() },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 72.dp, start = 16.dp, end = 16.dp)
+                )
+            }
+
             YoutubeStyleUndoBar(
                 visible = recentlyDeletedClip != null && !showSettings,
                 onUndo = {
@@ -848,6 +1021,41 @@ class MainActivity : ComponentActivity() {
                     .navigationBarsPadding()
                     .padding(start = 16.dp, end = if (showSettings) 16.dp else 88.dp, bottom = 16.dp)
             )
+        }
+    }
+
+    @Composable
+    private fun PlayUpdateReadyBanner(
+        versionLabel: String,
+        onRestart: () -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            shape = RoundedCornerShape(16.dp),
+            modifier = modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.update_ready_banner, versionLabel),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = onRestart,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(stringResource(R.string.update_restart_button))
+                }
+            }
         }
     }
 
@@ -879,13 +1087,55 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(KEY_FIRST_OPEN_SESSION, isFirstOpenSession)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        refreshOverlayPermissionAndSyncService(expectDelayedGrant = pendingOverlayReturnCheck)
+        val clipApp = application as ClipApplication
+        if (leftToBackground) {
+            leftToBackground = false
+            val returningFromInternalFlow = pendingOverlayReturnCheck ||
+                clipApp.adManager.isInterstitialDisplayInFlight()
+            if (!returningFromInternalFlow &&
+                !isFirstOpenSession &&
+                clipApp.prefsManager.hasContinued.value &&
+                pendingAppOpenColdLaunch == null
+            ) {
+                pendingAppOpenColdLaunch = false
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        val clipApp = application as ClipApplication
+        clipApp.adManager.setAppOpenForegroundEligible(true)
+        val launchColdFlag = pendingAppOpenColdLaunch
+        pendingAppOpenColdLaunch = null
+        if (launchColdFlag != null &&
+            !isFirstOpenSession &&
+            clipApp.prefsManager.hasContinued.value &&
+            !pendingOverlayReturnCheck &&
+            !clipApp.adManager.isInterstitialDisplayInFlight()
+        ) {
+            clipApp.adManager.requestAppOpenInterstitial(
+                activity = this,
+                hasCompletedFirstOpen = true,
+                isColdLaunch = launchColdFlag,
+                isLightAdTier = false
+            )
+        }
+        refreshOverlayPermissionAndSyncService(expectDelayedGrant = pendingOverlayReturnCheck)
         try {
             clipboardManager?.addPrimaryClipChangedListener(clipChangedListener)
         } catch (_: Exception) {
         }
         window.decorView.post {
+            refreshOverlayPermissionAndSyncService(expectDelayedGrant = pendingOverlayReturnCheck)
             if (hasWindowFocus()) {
                 readClipboardDirect()
             }
@@ -894,6 +1144,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        (application as? ClipApplication)?.adManager?.setAppOpenForegroundEligible(false)
         clipboardReadJob?.cancel()
         clipboardReadJob = null
         try {
@@ -902,47 +1153,119 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        val clipApp = application as? ClipApplication
+        val isAdShowing = clipApp?.adManager?.isInterstitialDisplayInFlight() == true
+        if (!isChangingConfigurations && !pendingOverlayReturnCheck && !isAdShowing) {
+            leftToBackground = true
+            if (clipApp?.prefsManager?.hasContinued?.value == true) {
+                isFirstOpenSession = false
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        overlayPermissionSyncJob?.cancel()
+        if ("robolectric" != Build.FINGERPRINT) {
+            runCatching {
+                appOpsManager?.stopWatchingMode(appOpsOverlayListener)
+            }
+        }
+        (application as? ClipApplication)?.inAppUpdater?.unregisterPlayInstallListener()
+        super.onDestroy()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            refreshOverlayPermissionAndSyncService(expectDelayedGrant = pendingOverlayReturnCheck)
             readClipboardDirect()
         }
     }
 
-    private fun checkOverlayPermission(context: Context): Boolean {
-        if ("robolectric" == Build.FINGERPRINT) return true
-        return try {
-            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                appOps.unsafeCheckOpNoThrow(
-                    AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
-                    Process.myUid(),
-                    context.packageName
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                appOps.checkOpNoThrow(
-                    AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
-                    Process.myUid(),
-                    context.packageName
-                )
+    private fun checkOverlayPermission(
+        context: Context,
+        allowWindowProbe: Boolean = true
+    ): Boolean {
+        overlayPermissionOverrideForTests?.let { return it() }
+        return OverlayPermissionHelper.hasOverlayPermission(
+            context = context,
+            allowWindowProbe = allowWindowProbe
+        )
+    }
+
+    private fun refreshOverlayPermissionAndSyncService(expectDelayedGrant: Boolean) {
+        val app = application as? ClipApplication ?: return
+        val wasGranted = overlayPermissionFlow.value
+        val grantedNow = checkOverlayPermission(this, allowWindowProbe = true)
+        overlayPermissionFlow.value = grantedNow
+
+        if (grantedNow) {
+            pendingOverlayReturnCheck = false
+            overlayPermissionSyncJob?.cancel()
+            overlayPermissionSyncJob = null
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                app.prefsManager.isOverlayEnabled.value &&
+                !OverlayService.isRunning.value
+            ) {
+                startOverlayService()
             }
-            mode == AppOpsManager.MODE_ALLOWED
-        } catch (_: Exception) {
-            false
+            if (!wasGranted) {
+                GlitchTipMonitor.recordBreadcrumb("OverlayPermission", "Granted immediately on return")
+                pendingFeedbackMessage.value = "Overlay permission granted — floating edge handle active"
+            }
+            return
+        }
+
+        if (OverlayService.isRunning.value) {
+            stopService(Intent(this, OverlayService::class.java))
+        }
+
+        if (expectDelayedGrant) {
+            if (overlayPermissionSyncJob?.isActive != true) {
+                overlayPermissionSyncJob = lifecycleScope.launch(Dispatchers.Main) {
+                    val backoffDelays = longArrayOf(40L, 80L, 120L, 200L, 350L, 500L, 750L, 1000L, 1500L, 2000L)
+                    for (waitMs in backoffDelays) {
+                        delay(waitMs)
+                        val checked = checkOverlayPermission(this@MainActivity, allowWindowProbe = true)
+                        if (checked) {
+                            pendingOverlayReturnCheck = false
+                            overlayPermissionFlow.value = true
+                            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                                app.prefsManager.isOverlayEnabled.value &&
+                                !OverlayService.isRunning.value
+                            ) {
+                                startOverlayService()
+                            }
+                            GlitchTipMonitor.recordBreadcrumb("OverlayPermission", "Granted after AppOps sync")
+                            pendingFeedbackMessage.value = "Overlay permission granted — floating edge handle active"
+                            return@launch
+                        }
+                    }
+                    pendingOverlayReturnCheck = false
+                }
+            }
         }
     }
 
     private fun requestOverlayPermission() {
-        try {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:$packageName".toUri()))
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start overlay permission intent: ${e.message}")
+        pendingOverlayReturnCheck = true
+        val candidateIntents = OverlayPermissionHelper.buildOverlaySettingsIntents(this)
+        for (candidate in candidateIntents) {
+            try {
+                overlayPermissionLauncher.launch(candidate)
+                return
+            } catch (_: Exception) {
+            }
         }
+        pendingOverlayReturnCheck = false
+        GlitchTipMonitor.recordWarning("OverlayPermission", "Failed to launch overlay settings", null)
+        Log.e(TAG, "Failed to start any overlay permission intent")
     }
 
     private fun startOverlayService() {
-        if (!checkOverlayPermission(this)) return
+        if (!checkOverlayPermission(this, allowWindowProbe = true)) return
         val intent = Intent(this, OverlayService::class.java)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -951,6 +1274,7 @@ class MainActivity : ComponentActivity() {
                 startService(intent)
             }
         } catch (e: Exception) {
+            GlitchTipMonitor.recordWarning("OverlayService", "Failed to start foreground overlay service", e)
             Log.e(TAG, "Failed to start overlay service: ${e.message}")
         }
     }
@@ -970,9 +1294,14 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        private const val KEY_FIRST_OPEN_SESSION = "first_open_session"
         const val EXTRA_OPEN_SETTINGS = "extra_open_settings"
+        private val CLIP_FILTER_CATEGORIES = listOf("All", "Link", "Code", "Email", "Phone", "Snippet", "Text")
 
         @androidx.annotation.VisibleForTesting
         internal var enforceOnboardingInTests = false
+
+        @androidx.annotation.VisibleForTesting
+        internal var overlayPermissionOverrideForTests: (() -> Boolean)? = null
     }
 }

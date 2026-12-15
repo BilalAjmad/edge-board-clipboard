@@ -3,7 +3,9 @@ package com.example.data
 import android.content.Context
 import android.util.Patterns
 import androidx.core.content.edit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.UUID
 
@@ -15,9 +17,9 @@ class ClipRepository(
     val allTemplates: Flow<List<PromptTemplateEntity>>? = templateDao?.getAllTemplates()
     val unsyncedCount: Flow<Int> = clipDao.getUnsyncedCountFlow()
 
-    suspend fun insert(text: String) {
+    suspend fun insert(text: String) = withContext(Dispatchers.IO) {
         val trimmed = text.trim().take(MAX_CLIP_LENGTH)
-        if (trimmed.isBlank()) return
+        if (trimmed.isBlank()) return@withContext
         val now = System.currentTimeMillis()
         val existingAny = clipDao.getClipByTextAny(trimmed)
         if (existingAny == null) {
@@ -106,38 +108,39 @@ class ClipRepository(
         clipDao.updateCategory(id, safeCategory)
     }
 
-    suspend fun updateClipText(id: Int, newText: String, categoryOverride: String? = null): Result<String> {
-        val trimmed = newText.trim().take(MAX_CLIP_LENGTH)
-        if (trimmed.isBlank()) return Result.failure(IllegalArgumentException("Clip text cannot be empty."))
-        val cat = categoryOverride?.trim()
-            ?.takeIf { it in ALLOWED_CATEGORIES }
-            ?: autoDetectCategory(trimmed)
-        val now = System.currentTimeMillis()
-        val duplicate = clipDao.getClipByTextAny(trimmed)
+    suspend fun updateClipText(id: Int, newText: String, categoryOverride: String? = null): Result<String> =
+        withContext(Dispatchers.IO) {
+            val trimmed = newText.trim().take(MAX_CLIP_LENGTH)
+            if (trimmed.isBlank()) return@withContext Result.failure(IllegalArgumentException("Clip text cannot be empty."))
+            val cat = categoryOverride?.trim()
+                ?.takeIf { it in ALLOWED_CATEGORIES }
+                ?: autoDetectCategory(trimmed)
+            val now = System.currentTimeMillis()
+            val duplicate = clipDao.getClipByTextAny(trimmed)
 
-        if (duplicate != null && duplicate.id != id) {
-            if (duplicate.pendingDelete) {
-                clipDao.deleteClipById(duplicate.id)
-                clipDao.updateClipTextAndCategory(id, trimmed, cat, now)
-                return Result.success("Clip updated")
-            }
-            val current = clipDao.getClipById(id)
-            val mergedPinned = duplicate.isPinned || (current?.isPinned == true)
-            clipDao.updateClip(
-                duplicate.copy(
-                    isPinned = mergedPinned,
-                    timestamp = now,
-                    category = cat,
-                    isSynced = false
+            if (duplicate != null && duplicate.id != id) {
+                if (duplicate.pendingDelete) {
+                    clipDao.deleteClipById(duplicate.id)
+                    clipDao.updateClipTextAndCategory(id, trimmed, cat, now)
+                    return@withContext Result.success("Clip updated")
+                }
+                val current = clipDao.getClipById(id)
+                val mergedPinned = duplicate.isPinned || (current?.isPinned == true)
+                clipDao.updateClip(
+                    duplicate.copy(
+                        isPinned = mergedPinned,
+                        timestamp = now,
+                        category = cat,
+                        isSynced = false
+                    )
                 )
-            )
-            clipDao.softDeleteClipById(id)
-            return Result.success("Merged with identical existing clip")
-        }
+                clipDao.softDeleteClipById(id)
+                return@withContext Result.success("Merged with identical existing clip")
+            }
 
-        clipDao.updateClipTextAndCategory(id, trimmed, cat, now)
-        return Result.success("Clip updated")
-    }
+            clipDao.updateClipTextAndCategory(id, trimmed, cat, now)
+            Result.success("Clip updated")
+        }
 
     suspend fun cleanUpDuplicatesAndOldItems(olderThanMillis: Long): Pair<Int, Int> {
         val allClips = clipDao.getAllClipsSync()
@@ -190,6 +193,11 @@ class ClipRepository(
         dao.softDeleteTemplate(id)
     }
 
+    suspend fun getAllActiveClipsSync(): List<ClipItem> = clipDao.getAllClipsSync()
+
+    suspend fun getAllActiveTemplatesSync(): List<PromptTemplateEntity> =
+        templateDao?.getAllActiveTemplatesSync() ?: emptyList()
+
     suspend fun migrateLegacyTemplatesIfNeeded(context: Context) {
         val dao = templateDao ?: return
         val prefs = context.getSharedPreferences("custom_snippets_prefs", Context.MODE_PRIVATE)
@@ -228,12 +236,28 @@ class ClipRepository(
     private fun autoDetectCategory(text: String): String {
         val trimmed = text.trim()
         val sample = trimmed.take(2048)
-        val urlMatcher = Patterns.WEB_URL.matcher(sample)
-        if (urlMatcher.find() ||
-            sample.startsWith("http://", ignoreCase = true) ||
+        val hasExplicitWebScheme = sample.startsWith("http://", ignoreCase = true) ||
             sample.startsWith("https://", ignoreCase = true) ||
             sample.startsWith("www.", ignoreCase = true)
-        ) {
+        val isFencedOrJson = sample.contains("```") ||
+            (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+            (trimmed.startsWith("[") && trimmed.endsWith("]"))
+        if (isFencedOrJson) {
+            return "Code"
+        }
+        if (hasExplicitWebScheme) {
+            return "Link"
+        }
+        val looksLikeCode = sample.contains("class ") || sample.contains("fun ") ||
+            sample.contains("val ") || sample.contains("var ") ||
+            sample.contains("function ") || sample.contains("function(") ||
+            sample.contains("def ") || sample.contains("import ") ||
+            sample.contains("<html") || sample.contains("<?php")
+        if (looksLikeCode) {
+            return "Code"
+        }
+        val urlMatcher = Patterns.WEB_URL.matcher(sample)
+        if (urlMatcher.find()) {
             return "Link"
         }
         val emailMatcher = Patterns.EMAIL_ADDRESS.matcher(sample)
@@ -244,17 +268,6 @@ class ClipRepository(
         val digitCount = sample.take(64).count { it.isDigit() }
         if (phoneMatcher.find() && digitCount in 7..15 && trimmed.length <= 25) {
             return "Phone"
-        }
-        if (sample.contains("```") ||
-            (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-            (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
-            sample.contains("class ") || sample.contains("fun ") ||
-            sample.contains("val ") || sample.contains("var ") ||
-            sample.contains("function") || sample.contains("def ") ||
-            sample.contains("import ") || sample.contains("<html") ||
-            sample.contains("<?php")
-        ) {
-            return "Code"
         }
         if (trimmed.length > 200 || trimmed.contains("\n")) {
             return "Snippet"

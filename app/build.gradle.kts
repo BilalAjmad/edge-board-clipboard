@@ -14,8 +14,8 @@ android {
     applicationId = "com.aistudio.clipboardmanager.plmwqx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.2"
+    versionCode = 5
+    versionName = "2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["STARTIO_APP_ID"] = "YOUR_STARTIO_APP_ID"
@@ -110,9 +110,13 @@ dependencies {
   // implementation(libs.googleid)
   // implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.startio.sdk)
+  implementation(libs.play.services.ads.identifier)
+  implementation(libs.play.app.update)
+  implementation(libs.play.app.update.ktx)
+  implementation(libs.sentry.android)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

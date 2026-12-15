@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/sideline_white_logo_1795416668254"
+        android:drawable="@drawable/img_sideline_brand_1796933858498"
         android:gravity="center" />
 </layer-list>

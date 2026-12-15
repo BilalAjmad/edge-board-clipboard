@@ -87,6 +87,9 @@ interface PromptTemplateDao {
     @Query("SELECT * FROM prompt_templates WHERE pendingDelete = 0 ORDER BY updatedAtMillis DESC")
     fun getAllTemplates(): Flow<List<PromptTemplateEntity>>
 
+    @Query("SELECT * FROM prompt_templates WHERE pendingDelete = 0 ORDER BY updatedAtMillis DESC")
+    suspend fun getAllActiveTemplatesSync(): List<PromptTemplateEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTemplate(template: PromptTemplateEntity)
 
