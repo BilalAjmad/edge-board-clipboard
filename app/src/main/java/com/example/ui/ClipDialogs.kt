@@ -591,20 +591,20 @@ private fun PrivacySection(
 @Composable
 fun InAppUpdateDialog(
     update: InAppUpdateState.WebUpdateAvailable,
-    onUpdateNow: () -> Unit,
-    onDismiss: () -> Unit
+    onUpdateNow: () -> Unit
 ) {
-    BackHandler { onDismiss() }
+    // Mandatory update: block accidental dismissal via system Back
+    BackHandler(enabled = true) { /* mandatory update */ }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.68f))
+            .background(Color.Black.copy(alpha = 0.72f))
             .safeDrawingPadding()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
-            ) { onDismiss() },
+            ) { /* consume outside taps */ },
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -642,7 +642,7 @@ fun InAppUpdateDialog(
                 }
 
                 Text(
-                    text = "A newer release of SideLine Clip AI is available (${update.sourceLabel}). Tap Update Now to download and install immediately.",
+                    text = "A new important update of SideLine Clip AI is available (${update.sourceLabel}). Tap Update Now to download and install the latest version.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -660,29 +660,15 @@ fun InAppUpdateDialog(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
+                Button(
+                    onClick = onUpdateNow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("in_app_update_now_button")
                 ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("in_app_update_later_button")
-                    ) {
-                        Text(stringResource(R.string.update_later_button))
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = onUpdateNow,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("in_app_update_now_button")
-                    ) {
-                        Text(stringResource(R.string.update_now_button), fontWeight = FontWeight.SemiBold)
-                    }
+                    Text(stringResource(R.string.update_now_button), fontWeight = FontWeight.SemiBold)
                 }
             }
         }

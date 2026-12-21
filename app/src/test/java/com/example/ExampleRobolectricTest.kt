@@ -936,13 +936,13 @@ class ExampleRobolectricTest {
         )
         assertTrue(sameVersionState is InAppUpdateState.UpToDate)
 
-        updater.dismissWebUpdatePrompt("2.1")
-        val snoozedState = updater.parseWebReleaseUpdate(
+        // Mandatory updates always remain visible until user installs the new version
+        val repeatedState = updater.parseWebReleaseUpdate(
             bodyString = releaseJson,
             now = System.currentTimeMillis() + 60_000L,
             currentVersion = "2.0"
         )
-        assertTrue(snoozedState is InAppUpdateState.UpToDate)
+        assertTrue(repeatedState is InAppUpdateState.WebUpdateAvailable)
     }
 
     @Test
@@ -1091,7 +1091,15 @@ class ExampleRobolectricTest {
         assertFalse(perms.contains("android.permission.POST_NOTIFICATIONS"))
         assertFalse(perms.contains("android.permission.FOREGROUND_SERVICE"))
         assertFalse(perms.contains("android.permission.FOREGROUND_SERVICE_SPECIAL_USE"))
-        assertEquals(6, BuildConfig.VERSION_CODE)
-        assertEquals("2.1", BuildConfig.VERSION_NAME)
+        assertEquals(7, BuildConfig.VERSION_CODE)
+        assertEquals("2.2", BuildConfig.VERSION_NAME)
+
+        val adManager = (context.applicationContext as ClipApplication).adManager
+        val report = adManager.formatDiagnosticsReport()
+        assertTrue(report.contains("Start.io SDK:"))
+        assertTrue(report.contains("App ID:"))
+        assertTrue(report.contains("Emulator Blocked:"))
+        assertTrue(report.contains("Last Error:"))
+        assertFalse(report.contains("211538304"))
     }
 }

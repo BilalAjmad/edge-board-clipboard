@@ -1,6 +1,4 @@
-What's New in SideLine Clip AI v2.1 (Build 6):
-• Reliable Overlay Permission Banner: Always stays visible until "Display over other apps" is actually granted; tap anywhere on the card to open Settings directly, and it disappears automatically on return
-• Zero App Notification: Removed the extra app-side foreground service notification and unused foreground permissions across all Android versions
-• Improved Start.io Ads: Fixed Activity context handling for interstitials, added explicit SDK init flags, tightened R8 keep rules, and eliminated false emulator detection on real devices
-• Built-in crash & ad diagnostics via GlitchTip (strictly zero clipboard PII)
-
+What's New in SideLine Clip AI v2.2 (Build 7):
+• Mandatory Update Dialog: Removed the "Later" button and prevented accidental dismissal so critical fixes and updates are always applied promptly
+• Live Start.io Ad Diagnostics in Settings: View exact SDK version, App ID status, device check, init status, interstitial/native errors, and tap Retry Ads or Copy Report directly on-device
+• Faster Native Ad Loading: Reduced native batch bitmap wait from 4 to 2 ads and wired previously silent ad errors into diagnostics & GlitchTip

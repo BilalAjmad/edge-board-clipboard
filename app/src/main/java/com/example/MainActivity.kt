@@ -989,6 +989,7 @@ class MainActivity : ComponentActivity() {
                 BackHandler { showSettings = false }
                 SettingsPanel(
                     prefs = prefs,
+                    adManager = app.adManager,
                     onFeedback = { showFeedback(it) },
                     onDismiss = {
                         showSettings = false
@@ -1012,9 +1013,6 @@ class MainActivity : ComponentActivity() {
                         if (!opened) {
                             showFeedback("No browser found to open update page")
                         }
-                    },
-                    onDismiss = {
-                        app.inAppUpdater.dismissWebUpdatePrompt(currentUpdate.latestVersion)
                     }
                 )
             }

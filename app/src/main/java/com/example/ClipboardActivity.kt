@@ -125,6 +125,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ads.ClipboardFeedRow
 import com.example.ads.NativeClipAdCard
 import com.example.ads.PinnedTopNativeAds
+import com.example.ads.SmartAdManager
 import com.example.ads.SmartAdPolicy
 import com.example.data.ClipItem
 import com.example.data.ClipRepository
@@ -234,6 +235,7 @@ fun ClipboardPanel(
                 BackHandler { showSettings = false }
                 SettingsPanel(
                     prefs = prefs,
+                    adManager = app.adManager,
                     onFeedback = { feedbackMessage = it },
                     onDismiss = {
                         showSettings = false
@@ -1471,6 +1473,7 @@ fun CategoryBadge(category: String) {
 @Composable
 fun SettingsPanel(
     prefs: PrefsManager,
+    adManager: SmartAdManager? = null,
     onFeedback: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -1770,6 +1773,104 @@ fun SettingsPanel(
                             text = stringResource(R.string.read_privacy_policy),
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+                }
+            }
+
+            if (adManager != null) {
+                val diag by adManager.adDiagnosticsFlow.collectAsStateWithLifecycle()
+                val localCtx = LocalContext.current
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.testTag("settings_ad_diagnostics_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Ad Diagnostics (Start.io)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "SDK: ${diag.sdkVersion} • App ID: ${diag.appIdStatus}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Device: ${diag.deviceSummary}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Emulator Blocked: ${diag.isEmulatorBlocked} • Online: ${diag.isOnline}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Init: ${diag.sdkInitStatus}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Interstitial: ${diag.interstitialStatus}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Native: ${diag.nativeStatus}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Last Error: ${diag.lastError}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (diag.lastError == "None") {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    adManager.retryAdsNow(
+                                        activity = localCtx as? android.app.Activity,
+                                        isLightAdTier = false
+                                    )
+                                    onFeedback("Retrying Start.io ad requests...")
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("retry_ads_button")
+                            ) {
+                                Text("Retry Ads", fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = {
+                                    val report = adManager.formatDiagnosticsReport()
+                                    val cm = localCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Ad Diagnostics", report))
+                                    onFeedback("Diagnostics copied to clipboard")
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("copy_ad_diagnostics_button")
+                            ) {
+                                Text("Copy Report", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }

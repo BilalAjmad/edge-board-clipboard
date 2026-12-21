@@ -82,6 +82,19 @@ sealed interface ClipboardFeedRow {
     data class InlineAdRow(val slotIndex: Int) : ClipboardFeedRow
 }
 
+data class AdDiagnosticsSnapshot(
+    val sdkVersion: String = "5.5.2",
+    val appIdStatus: String = "Checking...",
+    val deviceSummary: String = "",
+    val isEmulatorBlocked: Boolean = false,
+    val isOnline: Boolean = false,
+    val sdkInitStatus: String = "Not started",
+    val interstitialStatus: String = "Idle",
+    val nativeStatus: String = "Idle",
+    val lastError: String = "None",
+    val updatedAtMillis: Long = 0L
+)
+
 object SmartAdPolicy {
     // Tier 1: ("Some ads" — 40s interstitial cooldown, 1 always / sometimes 2 top, every 4th clip)
     const val GOOGLE_SMART_ACTIONS_PER_AD = 2
@@ -227,6 +240,16 @@ class SmartAdManager(context: Context) {
     private val _isSdkReadyFlow = MutableStateFlow(false)
     val isSdkReadyFlow: StateFlow<Boolean> = _isSdkReadyFlow.asStateFlow()
 
+    private val _adDiagnosticsFlow = MutableStateFlow(
+        AdDiagnosticsSnapshot(
+            sdkVersion = runCatching { StartAppSDK.getVersion() }.getOrDefault("5.5.2").ifBlank { "5.5.2" },
+            deviceSummary = "${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT})".trim(),
+            isEmulatorBlocked = false,
+            isOnline = _isOnlineFlow.value
+        )
+    )
+    val adDiagnosticsFlow: StateFlow<AdDiagnosticsSnapshot> = _adDiagnosticsFlow.asStateFlow()
+
     private val initLock = Any()
     private val interstitialLock = Any()
     private val nativeLoadLock = Any()
@@ -319,6 +342,74 @@ class SmartAdManager(context: Context) {
 
     init {
         registerConnectivityMonitor()
+        val configuredId = getConfiguredAppId()
+        _adDiagnosticsFlow.update {
+            it.copy(
+                appIdStatus = if (configuredId.isNotBlank()) "Configured (${configuredId.length} digits)" else "Missing",
+                isEmulatorBlocked = isEmulatorDevice(),
+                isOnline = _isOnlineFlow.value,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        }
+    }
+
+    private fun updateDiagnostics(transform: (AdDiagnosticsSnapshot) -> AdDiagnosticsSnapshot) {
+        _adDiagnosticsFlow.update { current ->
+            transform(current).copy(
+                isOnline = _isOnlineFlow.value,
+                isEmulatorBlocked = isEmulatorDevice(),
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun formatDiagnosticsReport(): String {
+        val snap = _adDiagnosticsFlow.value
+        return buildString {
+            appendLine("SideLine Clip AI v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
+            appendLine("Start.io SDK: ${snap.sdkVersion}")
+            appendLine("App ID: ${snap.appIdStatus}")
+            appendLine("Device: ${snap.deviceSummary}")
+            appendLine("Emulator Blocked: ${snap.isEmulatorBlocked}")
+            appendLine("Network Online: ${snap.isOnline}")
+            appendLine("SDK Init: ${snap.sdkInitStatus}")
+            appendLine("Interstitial: ${snap.interstitialStatus}")
+            appendLine("Native Ad: ${snap.nativeStatus}")
+            appendLine("Last Error: ${snap.lastError}")
+        }.trim()
+    }
+
+    fun retryAdsNow(activity: Activity?, isLightAdTier: Boolean = false) {
+        lastLightAdTier = isLightAdTier
+        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            activeActivityRef = WeakReference(activity)
+        }
+        val online = isNetworkAvailable()
+        val configuredId = getConfiguredAppId()
+        updateDiagnostics {
+            it.copy(
+                appIdStatus = if (configuredId.isNotBlank()) "Configured (${configuredId.length} digits)" else "Missing",
+                isOnline = online,
+                sdkInitStatus = if (!online) "Waiting for internet" else if (isSdkCallbackReady) it.sdkInitStatus else "Initializing..."
+            )
+        }
+        if ("robolectric" == Build.FINGERPRINT || !online || configuredId.isBlank()) return
+        synchronized(interstitialLock) {
+            preloadRetryAttempt = 0
+            nextInterstitialRetryAtMillis = 0L
+            lastReportedInterstitialError = null
+        }
+        synchronized(nativeLoadLock) {
+            nativeRetryAttempt = 0
+            nextNativeRetryAtMillis = 0L
+            lastReportedNativeError = null
+        }
+        if (!isSdkCallbackReady) {
+            initializeInBackground(isLightAdTier)
+        } else {
+            preloadIfNeeded(isLightAdTier)
+            requestNativeAdForSlot("main_0", activity ?: appContext, isLightAdTier)
+        }
     }
 
     fun nextTopAdCycle(): Int = synchronized(this) {
@@ -472,13 +563,29 @@ class SmartAdManager(context: Context) {
         lastLightAdTier = isLightAdTier
         if ("robolectric" == Build.FINGERPRINT) return
         if (isEmulatorDevice()) {
+            updateDiagnostics {
+                it.copy(
+                    sdkInitStatus = "Skipped (emulator detected)",
+                    lastError = "Emulator blocked: ${Build.MODEL}"
+                )
+            }
             if (emulatorWarningLogged.compareAndSet(false, true)) {
                 Log.i(TAG, "Emulator detected; Start.io live ad requests are reserved for physical Android devices.")
             }
             return
         }
         val appId = getConfiguredAppId()
-        if (appId.isBlank() || !isWebViewSupported()) {
+        val webViewOk = isWebViewSupported()
+        if (appId.isBlank() || !webViewOk) {
+            val reason = if (appId.isBlank()) "App ID missing" else "WebView unavailable"
+            updateDiagnostics {
+                it.copy(
+                    appIdStatus = if (appId.isBlank()) "Missing" else it.appIdStatus,
+                    sdkInitStatus = "Skipped ($reason)",
+                    lastError = reason
+                )
+            }
+            GlitchTipMonitor.recordWarning("SmartAdManager", "Start.io init skipped: $reason", null)
             Log.w(TAG, "Start.io configuration or WebView unavailable; skipping SDK initialization.")
             return
         }
@@ -496,13 +603,19 @@ class SmartAdManager(context: Context) {
             }
             return
         }
+        updateDiagnostics {
+            it.copy(
+                appIdStatus = "Configured (${appId.length} digits)",
+                sdkInitStatus = "Initializing..."
+            )
+        }
         mainScope.launch {
             try {
                 StartAppSDK.setTestAdsEnabled(false)
                 StartAppAd.disableAutoInterstitial()
                 StartAppSDK.initParams(appContext, appId)
                     .setCallback {
-                        onStartIoSdkReady()
+                        onStartIoSdkReady(viaFallback = false)
                     }
                     .init()
                 StartAppSDK.setTestAdsEnabled(false)
@@ -511,7 +624,7 @@ class SmartAdManager(context: Context) {
                 mainScope.launch {
                     delay(2_500L)
                     if (!isSdkCallbackReady) {
-                        onStartIoSdkReady()
+                        onStartIoSdkReady(viaFallback = true)
                     }
                 }
             } catch (e: Exception) {
@@ -520,12 +633,19 @@ class SmartAdManager(context: Context) {
                     isSdkCallbackReady = false
                 }
                 _isSdkReadyFlow.value = false
+                updateDiagnostics {
+                    it.copy(
+                        sdkInitStatus = "Error",
+                        lastError = "Init: ${e.javaClass.simpleName}: ${e.message.orEmpty()}"
+                    )
+                }
+                GlitchTipMonitor.recordWarning("SmartAdManager", "Start.io init exception", e)
                 Log.w(TAG, "Start.io init skipped: ${e.message}")
             }
         }
     }
 
-    private fun onStartIoSdkReady() {
+    private fun onStartIoSdkReady(viaFallback: Boolean) {
         val firstReady = synchronized(initLock) {
             if (isSdkCallbackReady) {
                 false
@@ -536,6 +656,9 @@ class SmartAdManager(context: Context) {
         }
         if (!firstReady) return
         _isSdkReadyFlow.value = true
+        updateDiagnostics {
+            it.copy(sdkInitStatus = if (viaFallback) "Ready (timeout fallback)" else "Ready (SDK callback)")
+        }
         mainScope.launch {
             preloadIfNeeded(lastLightAdTier)
             delay(180L)
@@ -561,6 +684,7 @@ class SmartAdManager(context: Context) {
         }
         if (!shouldStartLoad) return
 
+        updateDiagnostics { it.copy(interstitialStatus = "Loading...") }
         mainScope.launch {
             try {
                 val adPrefs = AdPreferences().apply {
@@ -584,6 +708,7 @@ class SmartAdManager(context: Context) {
                                 interstitialAd = candidateAd
                                 interstitialOwnerRef = ownerActivity?.let { WeakReference(it) }
                             }
+                            updateDiagnostics { it.copy(interstitialStatus = "Ready") }
                             maybeTriggerPendingAppOpenInterstitial()
                         }
 
@@ -593,6 +718,12 @@ class SmartAdManager(context: Context) {
                                 isLoadingAd = false
                                 interstitialAd = null
                                 interstitialOwnerRef = null
+                            }
+                            updateDiagnostics {
+                                it.copy(
+                                    interstitialStatus = "Failed: $errorMsg",
+                                    lastError = "Interstitial: $errorMsg"
+                                )
                             }
                             Log.w(TAG, "Start.io interstitial failed to load: $errorMsg")
                             if (lastReportedInterstitialError != errorMsg) {
@@ -607,6 +738,12 @@ class SmartAdManager(context: Context) {
                 synchronized(interstitialLock) {
                     isLoadingAd = false
                     interstitialOwnerRef = null
+                }
+                updateDiagnostics {
+                    it.copy(
+                        interstitialStatus = "Exception: ${e.javaClass.simpleName}",
+                        lastError = "Interstitial ex: ${e.message.orEmpty()}"
+                    )
                 }
                 Log.w(TAG, "Start.io ad load failed: ${e.message}")
                 GlitchTipMonitor.recordWarning("StartIoInterstitial", "Load exception", e)
@@ -671,10 +808,11 @@ class SmartAdManager(context: Context) {
         }
         if (!shouldLoad) return null
 
+        updateDiagnostics { it.copy(nativeStatus = "Loading...") }
         mainScope.launch {
             try {
                 val nativePrefs = NativeAdPreferences()
-                    .setAdsNumber(4)
+                    .setAdsNumber(2)
                     .setAutoBitmapDownload(true)
                     .setImageSize(NativeAdPreferences.NativeAdBitmapSize.SIZE150X150)
                     .apply {
@@ -703,8 +841,15 @@ class SmartAdManager(context: Context) {
                                     lastReportedNativeError = null
                                 }
                                 cacheNativeBatch(cacheKey, adsList)
+                                updateDiagnostics { it.copy(nativeStatus = "Loaded (${adsList.size} ad(s))") }
                                 _nativePoolVersion.update { it + 1 }
                             } else {
+                                updateDiagnostics {
+                                    it.copy(
+                                        nativeStatus = "Empty response",
+                                        lastError = "Native: Empty response"
+                                    )
+                                }
                                 scheduleNativeRetry(cacheKey, loaderRef, "Empty Response")
                             }
                         }
@@ -713,6 +858,12 @@ class SmartAdManager(context: Context) {
                             val errorMsg = ad?.errorMessage ?: "unknown"
                             synchronized(nativeLoadLock) {
                                 isLoadingNative = false
+                            }
+                            updateDiagnostics {
+                                it.copy(
+                                    nativeStatus = "Failed: $errorMsg",
+                                    lastError = "Native: $errorMsg"
+                                )
                             }
                             Log.w(TAG, "Start.io native ad $cacheKey failed: $errorMsg")
                             if (lastReportedNativeError != errorMsg) {
@@ -727,6 +878,13 @@ class SmartAdManager(context: Context) {
                 synchronized(nativeLoadLock) {
                     isLoadingNative = false
                 }
+                updateDiagnostics {
+                    it.copy(
+                        nativeStatus = "Exception: ${e.javaClass.simpleName}",
+                        lastError = "Native ex: ${e.message.orEmpty()}"
+                    )
+                }
+                GlitchTipMonitor.recordWarning("StartIoNative", "Load exception ($cacheKey)", e)
                 Log.w(TAG, "Start.io native ad load skipped: ${e.message}")
             }
         }
@@ -1003,7 +1161,14 @@ class SmartAdManager(context: Context) {
                 override fun adNotDisplayed(displayedAd: Ad?) {
                     isCurrentlyShowingInterstitial = false
                     lastInterstitialDismissedAtMillis = System.currentTimeMillis()
-                    GlitchTipMonitor.recordWarning("StartIoInterstitial", "adNotDisplayed (host): ${displayedAd?.errorMessage ?: "unknown"}", null)
+                    val reason = displayedAd?.errorMessage ?: "unknown"
+                    updateDiagnostics {
+                        it.copy(
+                            interstitialStatus = "Not displayed: $reason",
+                            lastError = "Host adNotDisplayed: $reason"
+                        )
+                    }
+                    GlitchTipMonitor.recordWarning("StartIoInterstitial", "adNotDisplayed (host): $reason", null)
                     if (!didConfirmDisplay.get()) {
                         prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                     }
@@ -1013,12 +1178,14 @@ class SmartAdManager(context: Context) {
             })
             if (!shown) {
                 isCurrentlyShowingInterstitial = false
+                updateDiagnostics { it.copy(lastError = "Host showAd returned false") }
                 prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                 preloadIfNeeded(lastLightAdTier)
             }
             shown
         } catch (e: Exception) {
             isCurrentlyShowingInterstitial = false
+            updateDiagnostics { it.copy(lastError = "Host showAd ex: ${e.message.orEmpty()}") }
             Log.w(TAG, "AdHostActivity failed to show Start.io ad: ${e.message}")
             prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
             preloadIfNeeded(lastLightAdTier)
@@ -1212,17 +1379,26 @@ class SmartAdManager(context: Context) {
                 override fun adNotDisplayed(displayedAd: Ad?) {
                     isCurrentlyShowingInterstitial = false
                     lastInterstitialDismissedAtMillis = System.currentTimeMillis()
-                    GlitchTipMonitor.recordWarning("StartIoInterstitial", "adNotDisplayed (appOpen): ${displayedAd?.errorMessage ?: "unknown"}", null)
+                    val reason = displayedAd?.errorMessage ?: "unknown"
+                    updateDiagnostics {
+                        it.copy(
+                            interstitialStatus = "Not displayed: $reason",
+                            lastError = "AppOpen adNotDisplayed: $reason"
+                        )
+                    }
+                    GlitchTipMonitor.recordWarning("StartIoInterstitial", "adNotDisplayed (appOpen): $reason", null)
                     preloadIfNeeded(lastLightAdTier)
                 }
             })
             if (!shown) {
                 isCurrentlyShowingInterstitial = false
+                updateDiagnostics { it.copy(lastError = "AppOpen showAd returned false") }
                 preloadIfNeeded(lastLightAdTier)
             }
             shown
         } catch (e: Exception) {
             isCurrentlyShowingInterstitial = false
+            updateDiagnostics { it.copy(lastError = "AppOpen showAd ex: ${e.message.orEmpty()}") }
             Log.w(TAG, "Could not display Start.io app-open interstitial: ${e.message}")
             preloadIfNeeded(lastLightAdTier)
             false
@@ -1318,7 +1494,14 @@ class SmartAdManager(context: Context) {
                 override fun adNotDisplayed(displayedAd: Ad?) {
                     isCurrentlyShowingInterstitial = false
                     lastInterstitialDismissedAtMillis = System.currentTimeMillis()
-                    GlitchTipMonitor.recordWarning("StartIoInterstitial", "adNotDisplayed (action): ${displayedAd?.errorMessage ?: "unknown"}", null)
+                    val reason = displayedAd?.errorMessage ?: "unknown"
+                    updateDiagnostics {
+                        it.copy(
+                            interstitialStatus = "Not displayed: $reason",
+                            lastError = "Action adNotDisplayed: $reason"
+                        )
+                    }
+                    GlitchTipMonitor.recordWarning("StartIoInterstitial", "adNotDisplayed (action): $reason", null)
                     if (!didConfirmDisplay.get()) {
                         prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                     }
@@ -1327,12 +1510,14 @@ class SmartAdManager(context: Context) {
             })
             if (!shown) {
                 isCurrentlyShowingInterstitial = false
+                updateDiagnostics { it.copy(lastError = "Action showAd returned false") }
                 prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                 preloadIfNeeded(lastLightAdTier)
             }
             shown
         } catch (e: Exception) {
             isCurrentlyShowingInterstitial = false
+            updateDiagnostics { it.copy(lastError = "Action showAd ex: ${e.message.orEmpty()}") }
             Log.w(TAG, "Could not display Start.io interstitial: ${e.message}")
             prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
             preloadIfNeeded(lastLightAdTier)

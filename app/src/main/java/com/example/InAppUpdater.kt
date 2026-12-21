@@ -349,15 +349,6 @@ class InAppUpdater(context: Context) {
             .orEmpty()
 
         if (UpdateVersionPolicy.compareVersions(normalizedRemote, currentVersion) > 0) {
-            val dismissedTag = prefs.getString(KEY_DISMISSED_WEB_TAG, "")
-            val dismissedAt = prefs.getLong(KEY_DISMISSED_WEB_AT, 0L)
-            val suppressPrompt = dismissedTag == normalizedRemote &&
-                (now - dismissedAt) < DISMISS_SNOOZE_MILLIS
-
-            if (suppressPrompt) {
-                return InAppUpdateState.UpToDate(now)
-            }
-
             val assetUrl = extractApkAssetUrl(json, normalizedRemote)
             val releaseUrl = json.optString("html_url", RELEASES_FALLBACK_URL)
             val targetUrl = listOfNotNull(assetUrl, releaseUrl, RELEASES_FALLBACK_URL)
@@ -405,14 +396,6 @@ class InAppUpdater(context: Context) {
         return bestVersionedName ?: fallbackName
     }
 
-    fun dismissWebUpdatePrompt(version: String) {
-        prefs.edit {
-            putString(KEY_DISMISSED_WEB_TAG, version)
-            putLong(KEY_DISMISSED_WEB_AT, System.currentTimeMillis())
-        }
-        _updateState.value = InAppUpdateState.Idle
-    }
-
     fun openExternalUpdateUrl(context: Context, url: String): Boolean {
         if (!UpdateVersionPolicy.isAllowedUpdateUrl(url)) return false
         val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
@@ -423,7 +406,6 @@ class InAppUpdater(context: Context) {
         }
         return runCatching {
             context.startActivity(intent)
-            _updateState.value = InAppUpdateState.Idle
             true
         }.getOrDefault(false)
     }
@@ -490,7 +472,5 @@ class InAppUpdater(context: Context) {
         private const val KEY_LAST_CHECK_MILLIS = "last_auto_check_millis"
         private const val KEY_LAST_PROMPTED_PLAY_CODE = "last_prompted_play_code"
         private const val KEY_LAST_PROMPTED_PLAY_AT = "last_prompted_play_at"
-        private const val KEY_DISMISSED_WEB_TAG = "dismissed_web_tag"
-        private const val KEY_DISMISSED_WEB_AT = "dismissed_web_at"
     }
 }
