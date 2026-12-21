@@ -1,13 +1,10 @@
 package com.example
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -38,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.core.app.NotificationCompat
 import androidx.core.graphics.toColorInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -87,12 +83,10 @@ class OverlayService : Service() {
         val prefs = (applicationContext as ClipApplication).prefsManager
         if (intent?.action == ACTION_STOP_OVERLAY) {
             prefs.setOverlayEnabled(false)
-            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
         if (!checkOverlayPermission() || !prefs.isOverlayEnabled.value) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -103,16 +97,13 @@ class OverlayService : Service() {
     }
 
     private fun checkOverlayPermission(): Boolean {
-        return OverlayPermissionHelper.hasOverlayPermission(
-            context = this,
-            allowWindowProbe = true
-        )
+        return OverlayPermissionHelper.hasOverlayPermission(context = this)
     }
 
     override fun onCreate() {
         super.onCreate()
 
-        startForegroundNotification()
+        removeLegacyNotificationChannels()
 
         if (!checkOverlayPermission()) {
             stopSelf()
@@ -143,71 +134,11 @@ class OverlayService : Service() {
         }
     }
 
-    private fun startForegroundNotification() {
-        val channelId = "overlay_service_quiet"
+    private fun removeLegacyNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
             runCatching { manager?.deleteNotificationChannel("overlay_service") }
-            val channel = NotificationChannel(
-                channelId,
-                getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_MIN
-            ).apply {
-                setShowBadge(false)
-                setSound(null, null)
-                enableLights(false)
-                enableVibration(false)
-            }
-            manager?.createNotificationChannel(channel)
-        }
-
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val contentPendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stopIntent = Intent(this, OverlayService::class.java).apply {
-            action = ACTION_STOP_OVERLAY
-        }
-        val stopPendingIntent = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle(getString(R.string.notification_title))
-            .setContentText(getString(R.string.notification_text))
-            .setSmallIcon(R.drawable.ic_notification_edge)
-            .setContentIntent(contentPendingIntent)
-            .addAction(0, getString(R.string.notification_action_pause), stopPendingIntent)
-            .setOngoing(true)
-            .setSilent(true)
-            .setShowWhen(false)
-            .setLocalOnly(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build()
-
-        try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(1, notification)
-            }
-        } catch (e: Exception) {
-            try {
-                startForeground(1, notification)
-            } catch (e2: Exception) {
-                Log.e(TAG, "Failed to start foreground service: ${e2.message}")
-            }
+            runCatching { manager?.deleteNotificationChannel("overlay_service_quiet") }
         }
     }
 

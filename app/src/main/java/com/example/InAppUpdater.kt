@@ -358,7 +358,7 @@ class InAppUpdater(context: Context) {
                 return InAppUpdateState.UpToDate(now)
             }
 
-            val assetUrl = extractApkAssetUrl(json)
+            val assetUrl = extractApkAssetUrl(json, normalizedRemote)
             val releaseUrl = json.optString("html_url", RELEASES_FALLBACK_URL)
             val targetUrl = listOfNotNull(assetUrl, releaseUrl, RELEASES_FALLBACK_URL)
                 .firstOrNull { UpdateVersionPolicy.isAllowedUpdateUrl(it) }
@@ -383,14 +383,26 @@ class InAppUpdater(context: Context) {
 
     private fun extractApkAssetName(releaseJson: JSONObject): String? {
         val assets = releaseJson.optJSONArray("assets") ?: return null
+        var bestVersionedName: String? = null
+        var bestVersion = ""
+        var fallbackName: String? = null
         for (i in 0 until assets.length()) {
             val item = assets.optJSONObject(i) ?: continue
             val name = item.optString("name", "")
-            if (name.endsWith(".apk", ignoreCase = true)) {
-                return name
+            if (!name.endsWith(".apk", ignoreCase = true)) continue
+            val candidateVersion = UpdateVersionPolicy.normalizeVersionTag(name)
+            if (candidateVersion.isNotBlank()) {
+                if (bestVersionedName == null ||
+                    UpdateVersionPolicy.compareVersions(candidateVersion, bestVersion) > 0
+                ) {
+                    bestVersionedName = name
+                    bestVersion = candidateVersion
+                }
+            } else if (fallbackName == null) {
+                fallbackName = name
             }
         }
-        return null
+        return bestVersionedName ?: fallbackName
     }
 
     fun dismissWebUpdatePrompt(version: String) {
@@ -416,17 +428,42 @@ class InAppUpdater(context: Context) {
         }.getOrDefault(false)
     }
 
-    private fun extractApkAssetUrl(releaseJson: JSONObject): String? {
+    private fun extractApkAssetUrl(releaseJson: JSONObject, targetVersion: String): String? {
         val assets = releaseJson.optJSONArray("assets") ?: return null
+        var exactMatchUrl: String? = null
+        var highestVersionedUrl: String? = null
+        var highestVersion = ""
+        var unversionedReleaseUrl: String? = null
+        var anyValidUrl: String? = null
         for (i in 0 until assets.length()) {
             val item = assets.optJSONObject(i) ?: continue
             val name = item.optString("name", "")
             val url = item.optString("browser_download_url", "")
-            if (name.endsWith(".apk", ignoreCase = true) && UpdateVersionPolicy.isAllowedUpdateUrl(url)) {
-                return url
+            if (!name.endsWith(".apk", ignoreCase = true) || !UpdateVersionPolicy.isAllowedUpdateUrl(url)) {
+                continue
+            }
+            if (anyValidUrl == null) {
+                anyValidUrl = url
+            }
+            val candidateVersion = UpdateVersionPolicy.normalizeVersionTag(name)
+            if (candidateVersion.isNotBlank()) {
+                if (targetVersion.isNotBlank() &&
+                    UpdateVersionPolicy.compareVersions(candidateVersion, targetVersion) == 0 &&
+                    exactMatchUrl == null
+                ) {
+                    exactMatchUrl = url
+                }
+                if (highestVersionedUrl == null ||
+                    UpdateVersionPolicy.compareVersions(candidateVersion, highestVersion) > 0
+                ) {
+                    highestVersionedUrl = url
+                    highestVersion = candidateVersion
+                }
+            } else if (name.equals("SideLineClipAI-release.apk", ignoreCase = true)) {
+                unversionedReleaseUrl = url
             }
         }
-        return null
+        return exactMatchUrl ?: highestVersionedUrl ?: unversionedReleaseUrl ?: anyValidUrl
     }
 
     private fun getOrCreatePlayManager(): AppUpdateManager {

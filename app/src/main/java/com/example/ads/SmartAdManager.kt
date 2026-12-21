@@ -275,7 +275,16 @@ class SmartAdManager(context: Context) {
     private var interstitialAd: StartAppAd? = null
 
     @Volatile
+    private var interstitialOwnerRef: WeakReference<Activity>? = null
+
+    @Volatile
     private var pendingHostInterstitial: StartAppAd? = null
+
+    @Volatile
+    private var lastReportedInterstitialError: String? = null
+
+    @Volatile
+    private var lastReportedNativeError: String? = null
 
     @Volatile
     private var activeActivityRef: WeakReference<Activity>? = null
@@ -559,7 +568,9 @@ class SmartAdManager(context: Context) {
                         setHardwareAccelerated(false)
                     }
                 }
-                val candidateAd = StartAppAd(appContext)
+                val ownerActivity = activeActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
+                val adContext: Context = ownerActivity ?: appContext
+                val candidateAd = StartAppAd(adContext)
                 candidateAd.loadAd(
                     StartAppAd.AdMode.AUTOMATIC,
                     adPrefs,
@@ -569,18 +580,25 @@ class SmartAdManager(context: Context) {
                                 isLoadingAd = false
                                 preloadRetryAttempt = 0
                                 nextInterstitialRetryAtMillis = 0L
+                                lastReportedInterstitialError = null
                                 interstitialAd = candidateAd
+                                interstitialOwnerRef = ownerActivity?.let { WeakReference(it) }
                             }
                             maybeTriggerPendingAppOpenInterstitial()
                         }
 
                         override fun onFailedToReceiveAd(ad: Ad?) {
-                            val errorMsg = ad?.errorMessage
+                            val errorMsg = ad?.errorMessage ?: "unknown"
                             synchronized(interstitialLock) {
                                 isLoadingAd = false
                                 interstitialAd = null
+                                interstitialOwnerRef = null
                             }
-                            Log.w(TAG, "Start.io interstitial failed to load: ${errorMsg ?: "unknown"}")
+                            Log.w(TAG, "Start.io interstitial failed to load: $errorMsg")
+                            if (lastReportedInterstitialError != errorMsg) {
+                                lastReportedInterstitialError = errorMsg
+                                GlitchTipMonitor.recordWarning("StartIoInterstitial", "Load failed: $errorMsg", null)
+                            }
                             schedulePreloadRetry(errorMsg)
                         }
                     }
@@ -588,8 +606,10 @@ class SmartAdManager(context: Context) {
             } catch (e: Exception) {
                 synchronized(interstitialLock) {
                     isLoadingAd = false
+                    interstitialOwnerRef = null
                 }
                 Log.w(TAG, "Start.io ad load failed: ${e.message}")
+                GlitchTipMonitor.recordWarning("StartIoInterstitial", "Load exception", e)
             }
         }
     }
@@ -680,6 +700,7 @@ class SmartAdManager(context: Context) {
                                 synchronized(nativeLoadLock) {
                                     nativeRetryAttempt = 0
                                     nextNativeRetryAtMillis = 0L
+                                    lastReportedNativeError = null
                                 }
                                 cacheNativeBatch(cacheKey, adsList)
                                 _nativePoolVersion.update { it + 1 }
@@ -689,11 +710,15 @@ class SmartAdManager(context: Context) {
                         }
 
                         override fun onFailedToReceiveAd(ad: Ad?) {
-                            val errorMsg = ad?.errorMessage
+                            val errorMsg = ad?.errorMessage ?: "unknown"
                             synchronized(nativeLoadLock) {
                                 isLoadingNative = false
                             }
-                            Log.w(TAG, "Start.io native ad $cacheKey failed: ${errorMsg ?: "unknown"}")
+                            Log.w(TAG, "Start.io native ad $cacheKey failed: $errorMsg")
+                            if (lastReportedNativeError != errorMsg) {
+                                lastReportedNativeError = errorMsg
+                                GlitchTipMonitor.recordWarning("StartIoNative", "Load failed ($cacheKey): $errorMsg", null)
+                            }
                             scheduleNativeRetry(cacheKey, loaderRef, errorMsg)
                         }
                     }
@@ -785,6 +810,11 @@ class SmartAdManager(context: Context) {
 
         val now = System.currentTimeMillis()
         synchronized(interstitialLock) {
+            val owner = interstitialOwnerRef?.get()
+            if (interstitialAd != null && owner != null && (owner.isFinishing || owner.isDestroyed)) {
+                interstitialAd = null
+                interstitialOwnerRef = null
+            }
             if (!interstitialAd.isAdReady() &&
                 !isLoadingAd &&
                 preloadRetryAttempt >= MAX_BACKGROUND_RETRIES &&
@@ -880,8 +910,14 @@ class SmartAdManager(context: Context) {
 
         val adToShow = if (canShow) {
             synchronized(interstitialLock) {
+                val owner = interstitialOwnerRef?.get()
+                if (interstitialAd != null && owner != null && (owner.isFinishing || owner.isDestroyed)) {
+                    interstitialAd = null
+                    interstitialOwnerRef = null
+                }
                 interstitialAd?.takeIf { it.isAdReady() }?.also { readyAd ->
                     interstitialAd = null
+                    interstitialOwnerRef = null
                     pendingHostInterstitial = readyAd
                 }
             }
@@ -967,6 +1003,7 @@ class SmartAdManager(context: Context) {
                 override fun adNotDisplayed(displayedAd: Ad?) {
                     isCurrentlyShowingInterstitial = false
                     lastInterstitialDismissedAtMillis = System.currentTimeMillis()
+                    GlitchTipMonitor.recordWarning("StartIoInterstitial", "adNotDisplayed (host): ${displayedAd?.errorMessage ?: "unknown"}", null)
                     if (!didConfirmDisplay.get()) {
                         prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                     }
@@ -1138,8 +1175,14 @@ class SmartAdManager(context: Context) {
     private fun tryShowAppOpenAdNow(activity: Activity): Boolean {
         if (activity.isFinishing || activity.isDestroyed || isCurrentlyShowingInterstitial) return false
         val adToShow = synchronized(interstitialLock) {
+            val owner = interstitialOwnerRef?.get()
+            if (interstitialAd != null && owner != null && (owner.isFinishing || owner.isDestroyed)) {
+                interstitialAd = null
+                interstitialOwnerRef = null
+            }
             interstitialAd?.takeIf { it.isAdReady() }?.also {
                 interstitialAd = null
+                interstitialOwnerRef = null
             }
         } ?: return false
 
@@ -1169,6 +1212,7 @@ class SmartAdManager(context: Context) {
                 override fun adNotDisplayed(displayedAd: Ad?) {
                     isCurrentlyShowingInterstitial = false
                     lastInterstitialDismissedAtMillis = System.currentTimeMillis()
+                    GlitchTipMonitor.recordWarning("StartIoInterstitial", "adNotDisplayed (appOpen): ${displayedAd?.errorMessage ?: "unknown"}", null)
                     preloadIfNeeded(lastLightAdTier)
                 }
             })
@@ -1234,8 +1278,14 @@ class SmartAdManager(context: Context) {
         }
 
         val adToShow = synchronized(interstitialLock) {
+            val owner = interstitialOwnerRef?.get()
+            if (interstitialAd != null && owner != null && (owner.isFinishing || owner.isDestroyed)) {
+                interstitialAd = null
+                interstitialOwnerRef = null
+            }
             interstitialAd?.takeIf { it.isAdReady() }?.also {
                 interstitialAd = null
+                interstitialOwnerRef = null
             }
         }
         if (adToShow == null) {
@@ -1268,6 +1318,7 @@ class SmartAdManager(context: Context) {
                 override fun adNotDisplayed(displayedAd: Ad?) {
                     isCurrentlyShowingInterstitial = false
                     lastInterstitialDismissedAtMillis = System.currentTimeMillis()
+                    GlitchTipMonitor.recordWarning("StartIoInterstitial", "adNotDisplayed (action): ${displayedAd?.errorMessage ?: "unknown"}", null)
                     if (!didConfirmDisplay.get()) {
                         prefs.edit { putBoolean(KEY_PENDING_AUTO_INTERSTITIAL, true) }
                     }
@@ -1304,13 +1355,12 @@ class SmartAdManager(context: Context) {
 
     fun isEmulatorDevice(): Boolean {
         return Build.FINGERPRINT.startsWith("generic", ignoreCase = true) ||
-            Build.FINGERPRINT.startsWith("unknown", ignoreCase = true) ||
             Build.FINGERPRINT.contains("emulator", ignoreCase = true) ||
             Build.FINGERPRINT.contains("cuttlefish", ignoreCase = true) ||
             Build.FINGERPRINT.contains("sdk_gphone", ignoreCase = true) ||
             Build.FINGERPRINT.contains("aosp_cf", ignoreCase = true) ||
             Build.MODEL.contains("google_sdk", ignoreCase = true) ||
-            Build.MODEL.contains("gphone", ignoreCase = true) ||
+            Build.MODEL.contains("sdk_gphone", ignoreCase = true) ||
             Build.MODEL.contains("Cuttlefish", ignoreCase = true) ||
             Build.MODEL.contains("Emulator", ignoreCase = true) ||
             Build.MODEL.contains("Android SDK built for", ignoreCase = true) ||
@@ -1327,7 +1377,10 @@ class SmartAdManager(context: Context) {
             Build.DEVICE.contains("cf_", ignoreCase = true) ||
             (Build.BRAND.startsWith("generic", ignoreCase = true) &&
                 Build.DEVICE.startsWith("generic", ignoreCase = true)) ||
-            Build.PRODUCT.contains("sdk", ignoreCase = true) ||
+            Build.PRODUCT.contains("sdk_gphone", ignoreCase = true) ||
+            Build.PRODUCT.contains("sdk_google", ignoreCase = true) ||
+            Build.PRODUCT.contains("sdk_x86", ignoreCase = true) ||
+            Build.PRODUCT.contains("google_sdk", ignoreCase = true) ||
             Build.PRODUCT.contains("emulator", ignoreCase = true) ||
             Build.PRODUCT.contains("cf_", ignoreCase = true) ||
             Build.PRODUCT.contains("vbox", ignoreCase = true)

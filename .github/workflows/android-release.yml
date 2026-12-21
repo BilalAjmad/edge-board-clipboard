@@ -323,6 +323,10 @@ jobs:
 
           TAG_NAME="v${VERSION_NAME}"
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            EXISTING_TAG_ASSETS=$(gh release view "$TAG_NAME" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            for OLD_ASSET in $EXISTING_TAG_ASSETS; do
+              gh release delete-asset "$TAG_NAME" "$OLD_ASSET" --yes || true
+            done
             gh release upload "$TAG_NAME" release-dist/* --clobber
             gh release edit "$TAG_NAME" \
               --title "SideLine Clip AI v${VERSION_NAME} (Build ${VERSION_CODE})" \
@@ -335,6 +339,10 @@ jobs:
           fi
 
           if gh release view latest >/dev/null 2>&1; then
+            EXISTING_LATEST_ASSETS=$(gh release view latest --json assets --jq '.assets[].name' 2>/dev/null || true)
+            for OLD_ASSET in $EXISTING_LATEST_ASSETS; do
+              gh release delete-asset latest "$OLD_ASSET" --yes || true
+            done
             gh release upload latest release-dist/* --clobber
             gh release edit latest \
               --title "SideLine Clip AI v${VERSION_NAME} (Latest)" \

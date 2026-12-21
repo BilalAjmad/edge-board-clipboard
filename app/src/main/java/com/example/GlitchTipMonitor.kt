@@ -153,7 +153,7 @@ object GlitchTipMonitor {
         }
 
         publishHealthState()
-        recordBreadcrumb("lifecycle", "GlitchTip v2.0 guard active")
+        recordBreadcrumb("lifecycle", "GlitchTip v${BuildConfig.VERSION_NAME} guard active")
     }
 
     fun recordBreadcrumb(component: String, summary: String) {

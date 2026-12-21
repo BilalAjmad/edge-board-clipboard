@@ -536,7 +536,7 @@ fun PrivacyPolicyDialog(
                 )
                 PrivacySection(
                     heading = "2. Permissions Used",
-                    body = "Display Over Other Apps (SYSTEM_ALERT_WINDOW) is used strictly to show the floating edge handle and quick clipboard panel. Foreground Service & Notifications keep the quick edge handle responsive when enabled. Internet & Network State are used to load ads and open web links or searches when you tap them."
+                    body = "Display Over Other Apps (SYSTEM_ALERT_WINDOW) is used strictly to show the floating edge handle and quick clipboard panel. Internet, Network State, and Advertising ID are used to load Start.io ads, check for app updates, and open web links or searches when you tap them."
                 )
                 PrivacySection(
                     heading = "3. Start.io Advertising & Open-Source Stability",

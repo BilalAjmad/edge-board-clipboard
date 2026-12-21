@@ -11,6 +11,11 @@
 # Keep ad trampoline host activity & Start.io SDK classes
 -keep class com.example.ads.AdHostActivity { *; }
 -keep class com.startapp.** { *; }
+-keepclassmembers class com.startapp.** {
+    <init>(...);
+    <fields>;
+    <methods>;
+}
 -keep class com.truenet.** { *; }
 -keep class com.google.android.gms.ads.identifier.** { *; }
 -keep class com.google.android.play.core.** { *; }
@@ -22,7 +27,7 @@
 -dontwarn org.jetbrains.annotations.**
 
 # Retain generics, annotations, source file & line numbers
--keepattributes Exceptions,Signature,InnerClasses,Deprecated,EnclosingMethod,*Annotation*
+-keepattributes Exceptions,Signature,InnerClasses,Deprecated,EnclosingMethod,*Annotation*,JavascriptInterface
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 

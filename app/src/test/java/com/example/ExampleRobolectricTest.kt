@@ -991,13 +991,15 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun overlayNotification_omitsPostNotificationsPermissionAndSupportsQuietPauseAction() {
+    fun overlayService_omitsNotificationsAndForegroundPermissionsCompletely() {
         val pkgInfo = context.packageManager.getPackageInfo(
             context.packageName,
             android.content.pm.PackageManager.GET_PERMISSIONS
         )
         val requestedPermissions = pkgInfo.requestedPermissions?.toList().orEmpty()
         assertFalse(requestedPermissions.contains("android.permission.POST_NOTIFICATIONS"))
+        assertFalse(requestedPermissions.contains("android.permission.FOREGROUND_SERVICE"))
+        assertFalse(requestedPermissions.contains("android.permission.FOREGROUND_SERVICE_SPECIAL_USE"))
 
         val app = context.applicationContext as ClipApplication
         app.prefsManager.setOverlayEnabled(true)
@@ -1010,9 +1012,8 @@ class ExampleRobolectricTest {
         controller.startCommand(0, 0)
 
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        val quietChannel = notificationManager.getNotificationChannel("overlay_service_quiet")
-        assertNotNull(quietChannel)
-        assertEquals(android.app.NotificationManager.IMPORTANCE_MIN, quietChannel.importance)
+        assertEquals(null, notificationManager.getNotificationChannel("overlay_service"))
+        assertEquals(null, notificationManager.getNotificationChannel("overlay_service_quiet"))
 
         val pauseIntent = android.content.Intent(context, OverlayService::class.java).apply {
             action = OverlayService.ACTION_STOP_OVERLAY
@@ -1022,5 +1023,75 @@ class ExampleRobolectricTest {
             .startCommand(0, 0)
         assertFalse(app.prefsManager.isOverlayEnabled.value)
         service.onDestroy()
+    }
+
+    @Test
+    fun inAppUpdater_prefersNewestApkWhenOlderAssetAppearsFirst() {
+        val updater = InAppUpdater(context)
+        context.getSharedPreferences("in_app_updater_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val staleMixedJson = """
+            {
+              "tag_name": "latest",
+              "name": "SideLine Clip AI v2.1 (Latest)",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/BilalAjmad/edge-board-clipboard/releases/tag/latest",
+              "body": "Bug fixes and ad improvements",
+              "assets": [
+                {
+                  "name": "SideLineClipAI-v2.0-release.apk",
+                  "browser_download_url": "https://github.com/BilalAjmad/edge-board-clipboard/releases/download/latest/SideLineClipAI-v2.0-release.apk"
+                },
+                {
+                  "name": "SideLineClipAI-release.apk",
+                  "browser_download_url": "https://github.com/BilalAjmad/edge-board-clipboard/releases/download/latest/SideLineClipAI-release.apk"
+                },
+                {
+                  "name": "SideLineClipAI-v2.1-release.apk",
+                  "browser_download_url": "https://github.com/BilalAjmad/edge-board-clipboard/releases/download/latest/SideLineClipAI-v2.1-release.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val state = updater.parseWebReleaseUpdate(
+            bodyString = staleMixedJson,
+            now = 1_700_000_000_000L,
+            currentVersion = "2.0"
+        ) as InAppUpdateState.WebUpdateAvailable
+
+        assertEquals("2.1", state.latestVersion)
+        assertEquals(
+            "https://github.com/BilalAjmad/edge-board-clipboard/releases/download/latest/SideLineClipAI-v2.1-release.apk",
+            state.downloadUrl
+        )
+        assertTrue(UpdateVersionPolicy.isAllowedUpdateUrl(state.downloadUrl))
+    }
+
+    @Test
+    fun startIoManifestAndBuildConfig_areConfiguredWithoutDeprecatedFgsOrNotificationPerms() {
+        val ai = context.packageManager.getApplicationInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_META_DATA
+        )
+        val meta = ai.metaData
+        assertNotNull(meta)
+        assertEquals(false, meta.getBoolean("com.startapp.sdk.RETURN_ADS_ENABLED", true))
+
+        val pkgInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_PERMISSIONS
+        )
+        val perms = pkgInfo.requestedPermissions?.toList().orEmpty()
+        assertTrue(perms.contains("android.permission.INTERNET"))
+        assertTrue(perms.contains("android.permission.ACCESS_NETWORK_STATE"))
+        assertTrue(perms.contains("android.permission.SYSTEM_ALERT_WINDOW"))
+        assertTrue(perms.contains("com.google.android.gms.permission.AD_ID"))
+        assertFalse(perms.contains("android.permission.POST_NOTIFICATIONS"))
+        assertFalse(perms.contains("android.permission.FOREGROUND_SERVICE"))
+        assertFalse(perms.contains("android.permission.FOREGROUND_SERVICE_SPECIAL_USE"))
+        assertEquals(6, BuildConfig.VERSION_CODE)
+        assertEquals("2.1", BuildConfig.VERSION_NAME)
     }
 }

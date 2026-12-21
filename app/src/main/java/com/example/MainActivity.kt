@@ -41,6 +41,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CleaningServices
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -132,6 +134,7 @@ class MainActivity : ComponentActivity() {
     private var pendingOverlayReturnCheck = false
     private var isFirstOpenSession = false
     private var leftToBackground = false
+    private var isForegroundStarted = false
     private var pendingAppOpenColdLaunch: Boolean? = null
 
     private val openSettingsRequest = MutableStateFlow(false)
@@ -463,23 +466,40 @@ class MainActivity : ComponentActivity() {
                     ) {
                         if (!hasPermission) {
                             Card(
+                                onClick = {
+                                    prefs.setOverlayEnabled(true)
+                                    requestOverlayPermission()
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag("overlay_permission_card"),
                                 shape = RoundedCornerShape(18.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
-                                    Text(
-                                        text = "Overlay Permission Required",
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onErrorContainer
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Layers,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = "Overlay Permission Required",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
                                         text = stringResource(R.string.error_overlay_permission),
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
                                     )
                                     Spacer(Modifier.height(12.dp))
                                     Button(
@@ -487,13 +507,22 @@ class MainActivity : ComponentActivity() {
                                             prefs.setOverlayEnabled(true)
                                             requestOverlayPermission()
                                         },
-                                        modifier = Modifier.testTag("grant_overlay_button"),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("grant_overlay_button"),
+                                        shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = MaterialTheme.colorScheme.onErrorContainer,
                                             contentColor = MaterialTheme.colorScheme.errorContainer
                                         )
                                     ) {
-                                        Text("Grant Permission")
+                                        Text("Allow Permission", fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.width(8.dp))
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             }
@@ -1094,6 +1123,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        isForegroundStarted = true
         refreshOverlayPermissionAndSyncService(expectDelayedGrant = pendingOverlayReturnCheck)
         val clipApp = application as ClipApplication
         if (leftToBackground) {
@@ -1154,6 +1184,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        isForegroundStarted = false
         super.onStop()
         val clipApp = application as? ClipApplication
         val isAdShowing = clipApp?.adManager?.isInterstitialDisplayInFlight() == true
@@ -1198,14 +1229,14 @@ class MainActivity : ComponentActivity() {
     private fun refreshOverlayPermissionAndSyncService(expectDelayedGrant: Boolean) {
         val app = application as? ClipApplication ?: return
         val wasGranted = overlayPermissionFlow.value
-        val grantedNow = checkOverlayPermission(this, allowWindowProbe = true)
+        val grantedNow = checkOverlayPermission(this, allowWindowProbe = false)
         overlayPermissionFlow.value = grantedNow
 
         if (grantedNow) {
             pendingOverlayReturnCheck = false
             overlayPermissionSyncJob?.cancel()
             overlayPermissionSyncJob = null
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+            if ((isForegroundStarted || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) &&
                 app.prefsManager.isOverlayEnabled.value &&
                 !OverlayService.isRunning.value
             ) {
@@ -1228,11 +1259,11 @@ class MainActivity : ComponentActivity() {
                     val backoffDelays = longArrayOf(40L, 80L, 120L, 200L, 350L, 500L, 750L, 1000L, 1500L, 2000L)
                     for (waitMs in backoffDelays) {
                         delay(waitMs)
-                        val checked = checkOverlayPermission(this@MainActivity, allowWindowProbe = true)
+                        val checked = checkOverlayPermission(this@MainActivity, allowWindowProbe = false)
                         if (checked) {
                             pendingOverlayReturnCheck = false
                             overlayPermissionFlow.value = true
-                            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                            if ((isForegroundStarted || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) &&
                                 app.prefsManager.isOverlayEnabled.value &&
                                 !OverlayService.isRunning.value
                             ) {
@@ -1265,16 +1296,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startOverlayService() {
-        if (!checkOverlayPermission(this, allowWindowProbe = true)) return
+        if (!checkOverlayPermission(this, allowWindowProbe = false)) return
         val intent = Intent(this, OverlayService::class.java)
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
+            startService(intent)
         } catch (e: Exception) {
-            GlitchTipMonitor.recordWarning("OverlayService", "Failed to start foreground overlay service", e)
+            GlitchTipMonitor.recordWarning("OverlayService", "Failed to start overlay service", e)
             Log.e(TAG, "Failed to start overlay service: ${e.message}")
         }
     }
